@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Free Claude Code (réglages)
+Comment=Page de Free Claude Code : clés API, modèles, connexion à l'appli Claude
+Exec=/usr/local/bin/wrapped-chromium http://127.0.0.1:8090/admin
+Icon=preferences-system
+Terminal=false
+Categories=Utility;

@@ -1,0 +1,21 @@
+# Bureau Claude (elproduktor) - pour Coolify (build pack "Docker Compose")
+# Le mot de passe PASSWORD se tape dans Coolify (onglet Environment Variables). Jamais ici.
+services:
+  bureau:
+    build: .
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/Brussels
+      - LC_ALL=fr_FR.UTF-8
+      - DISABLE_IPV6=true
+      - CUSTOM_USER=elproduktor
+      - PASSWORD=${PASSWORD:?Mot de passe obligatoire}
+    volumes:
+      - bureau-config:/config
+    shm_size: "1gb"
+    mem_limit: 2g
+    restart: unless-stopped
+
+volumes:
+  bureau-config:

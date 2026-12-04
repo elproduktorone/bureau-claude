@@ -1,0 +1,10 @@
+#!/bin/bash
+# Lance l'appli Claude dans le bureau.
+# Dans un conteneur sans droits spéciaux, le "sandbox" interne d'Electron ne peut pas démarrer :
+# on fait comme le Chromium du bureau (--no-sandbox). Le conteneur reste, lui, isolé du VPS.
+BIN=/usr/bin/claude-desktop
+if grep -q 'Seccomp:.0' /proc/1/status; then
+  exec "$BIN" --password-store=basic "$@"
+else
+  exec "$BIN" --password-store=basic --no-sandbox "$@"
+fi
