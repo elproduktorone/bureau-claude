@@ -3,6 +3,9 @@
 services:
   bureau:
     build: .
+    # Port du bureau web (Coolify y envoie le HTTPS)
+    expose:
+      - "3000"
     environment:
       - PUID=1000
       - PGID=1000
