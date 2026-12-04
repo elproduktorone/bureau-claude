@@ -34,4 +34,7 @@ RUN \
 
 COPY root/ /
 
-RUN chmod +x /usr/local/bin/claude-bureau /etc/s6-overlay/s6-rc.d/svc-fcc/run
+RUN chmod +x /usr/local/bin/claude-bureau /etc/s6-overlay/s6-rc.d/svc-fcc/run && \
+  for f in /usr/share/applications/com.anthropic.Claude.desktop /usr/share/applications/claude-desktop.desktop; do \
+    [ -f "$f" ] && sed -i -E 's#^Exec=[^ ]+#Exec=/usr/local/bin/claude-bureau#' "$f"; \
+  done; true
