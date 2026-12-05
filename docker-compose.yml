@@ -16,9 +16,28 @@ services:
       - PASSWORD=${PASSWORD:?Mot de passe obligatoire}
     volumes:
       - bureau-config:/config
+      - fcc-lien:/fcc-lien
+    depends_on:
+      - fcc
     shm_size: "1gb"
     mem_limit: 2g
     restart: unless-stopped
 
+  # Free Claude Code : le relais vers NVIDIA, Gemini, Kilo, LLM7, OpenRouter.
+  # Pas de domaine : joignable seulement à l'intérieur (fcc:8082), avec un jeton.
+  fcc:
+    build: ./fcc
+    expose:
+      - "8082"
+    environment:
+      - TZ=Europe/Brussels
+    volumes:
+      - fcc-data:/data
+      - fcc-lien:/fcc-lien
+    mem_limit: 512m
+    restart: unless-stopped
+
 volumes:
   bureau-config:
+  fcc-data:
+  fcc-lien:

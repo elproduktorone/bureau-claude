@@ -1,0 +1,20 @@
+#!/usr/bin/with-contenv bash
+# Pont entre le bureau et le conteneur "fcc" (Free Claude Code).
+# 1) Au tout premier démarrage, dépose les anciens réglages (/config/.fcc) pour fcc.
+# 2) Met le jeton d'accès de fcc dans l'appli Claude.
+# 3) Rend fcc joignable ici sur 127.0.0.1:8090 (appli Claude + page /admin).
+L=/fcc-lien
+mkdir -p "$L"
+chown 1000:1000 "$L"
+if [ -f /config/.fcc/.env ] && [ ! -f "$L/.imported" ] && [ ! -d "$L/import" ]; then
+  mkdir -p "$L/import"
+  cp -a /config/.fcc "$L/import/"
+  chown -R 1000:1000 "$L/import"
+  chmod 700 "$L/import"
+  echo "[lien-fcc] anciens réglages déposés pour le conteneur fcc"
+fi
+for i in $(seq 1 180); do [ -S "$L/admin.sock" ] && break; sleep 1; done
+if [ -f "$L/desktop-token" ]; then
+  python3 /usr/local/lib/maj-jeton-claude.py "$L/desktop-token" /config/.config/Claude-3p/configLibrary
+fi
+exec s6-setuidgid abc socat TCP-LISTEN:8090,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:"$L/admin.sock"

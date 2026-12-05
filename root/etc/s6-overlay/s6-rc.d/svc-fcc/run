@@ -1,8 +1,0 @@
-#!/usr/bin/with-contenv bash
-# Free Claude Code tourne en continu, seulement à l'intérieur du conteneur (127.0.0.1).
-# Ses réglages et clés API restent dans /config/.fcc (volume du VPS, jamais sur GitHub).
-export HOME=/config
-export HOST=127.0.0.1
-export PORT=8090
-cd /config
-exec s6-setuidgid abc fcc-server
