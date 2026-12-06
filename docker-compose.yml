@@ -60,6 +60,17 @@ services:
       - fcc-lien:/fcc-lien:ro
     depends_on:
       - fcc
+    # Tunnels publics bloqués : Claude doit donner les liens apercu./dev., jamais trycloudflare ou ngrok.
+    extra_hosts:
+      - "api.trycloudflare.com:127.0.0.1"
+      - "region1.v2.argotunnel.com:127.0.0.1"
+      - "region2.v2.argotunnel.com:127.0.0.1"
+      - "connect.ngrok-agent.com:127.0.0.1"
+      - "tunnel.us.ngrok.com:127.0.0.1"
+      - "tunnel.eu.ngrok.com:127.0.0.1"
+      - "localtunnel.me:127.0.0.1"
+      - "loca.lt:127.0.0.1"
+      - "a.pinggy.io:127.0.0.1"
     shm_size: "256mb"
     mem_limit: 1g
     restart: unless-stopped
