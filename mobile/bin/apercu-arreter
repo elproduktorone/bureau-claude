@@ -1,0 +1,11 @@
+#!/bin/sh
+# Arrête l'aperçu lancé par apercu-lancer.
+D=/tmp/apercu
+if [ -f "$D/pid" ]; then
+  P=$(cat "$D/pid")
+  kill -TERM -- "-$P" 2>/dev/null || kill -TERM "$P" 2>/dev/null
+  sleep 1; kill -KILL -- "-$P" 2>/dev/null
+  rm -f "$D/pid"; echo "Aperçu arrêté."
+else
+  echo "Aucun aperçu en cours."
+fi

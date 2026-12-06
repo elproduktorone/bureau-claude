@@ -3,6 +3,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const vue = $('#vue'), titre = $('#titre'), retour = $('#retour'), menu = $('#menu');
 let quitter = null; // nettoyage de la vue en cours
+let infos = {};
 
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -11,7 +12,7 @@ function h(tag, attrs = {}, ...kids) {
     else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (v !== false && v != null) el.setAttribute(k, v === true ? '' : v);
   }
-  for (const k of kids.flat()) if (k != null) el.append(k.nodeType ? k : document.createTextNode(String(k)));
+  for (const k of kids.flat()) if (k != null && k !== false) el.append(k.nodeType ? k : document.createTextNode(String(k)));
   return el;
 }
 async function api(path, body) {
@@ -22,6 +23,8 @@ async function api(path, body) {
   return d;
 }
 const enc = encodeURIComponent;
+const encChemin = p => p.split('/').map(enc).join('/');
+const pref = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('cv-' + k)) ?? d; } catch { return d; } }, set: (k, v) => localStorage.setItem('cv-' + k, JSON.stringify(v)) };
 function quand(t) {
   if (!t) return '';
   const d = new Date(t), now = new Date();
@@ -34,49 +37,113 @@ function entete(t, back, onMenu) {
   retour.hidden = !back; retour.onclick = back ? () => { location.hash = back; } : null;
   menu.hidden = !onMenu; menu.onclick = onMenu || null;
 }
-function feuille(actions) {
+function feuille(actions, texte) {
   const f = h('div', { class: 'feuille', onclick: e => { if (e.target === f) f.remove(); } },
-    h('div', { class: 'boite' }, actions.map(a => h('button', { class: a.danger ? 'danger' : '', onclick: () => { f.remove(); a.faire(); } }, a.nom)),
+    h('div', { class: 'boite' }, texte ? h('div', { class: 'feuille-texte' }, texte) : null,
+      actions.map(a => h('button', { class: (a.danger ? 'danger ' : '') + (a.fort ? 'fort' : ''), onclick: () => { f.remove(); a.faire(); } }, a.nom)),
       h('button', { onclick: () => f.remove() }, 'Annuler')));
   document.body.append(f);
 }
+function toast(t) {
+  const el = h('div', { class: 'toast' }, t); document.body.append(el);
+  setTimeout(() => el.classList.add('parti'), 2200); setTimeout(() => el.remove(), 2700);
+}
+const rawUrl = (projet, p, dl) => '/api/raw?project=' + enc(projet) + '&path=' + enc(p) + (dl ? '&dl=1' : '');
 
-// ---------- texte de Claude (Markdown simple, sans HTML brut) ----------
-function esc(s) { return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
-function inline(s) {
-  return esc(s)
-    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+// ---------- texte de Claude (Markdown, sans HTML brut) ----------
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function lien(u, projet) {
+  if (/^(https?:|mailto:)/i.test(u)) return u;
+  if (/^[a-z]+:/i.test(u)) return '#';
+  return projet ? rawUrl(projet, u.replace(/^\.?\//, '')) : '#';
+}
+function inline(s, projet) {
+  const codes = [];
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
+  s = esc(s)
+    .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, u) => `<img class="dans-texte" src="${esc(lien(u.replace(/&amp;/g, '&'), projet))}" alt="${alt}" loading="lazy">`)
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => `<a href="${esc(lien(u.replace(/&amp;/g, '&'), projet))}" target="_blank" rel="noopener">${t}</a>`)
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)"]+[^\s<)".,;:!?])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-    .replace(/(https?:\/\/[^\s<)]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+    .replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => '<code>' + esc(codes[i]) + '</code>');
 }
-function markdown(src) {
+const BLOC = /^(```|#{1,6}\s|\s*[-*•]\s|\s*\d+[.)]\s|>|\|.*\|\s*$|-{3,}\s*$|\*{3,}\s*$)/;
+function markdown(src, projet) {
   const out = []; const lines = src.replace(/\r/g, '').split('\n'); let i = 0;
   while (i < lines.length) {
     const l = lines[i];
     if (/^```/.test(l)) {
-      const code = []; i++;
+      const lang = l.slice(3).trim(); const code = []; i++;
       while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
-      i++; out.push('<pre><code>' + esc(code.join('\n')) + '</code></pre>'); continue;
+      i++;
+      out.push(`<div class="code"><div class="code-barre"><span>${esc(lang || 'code')}</span><button class="copier" type="button">Copier</button></div><pre><code>${esc(code.join('\n'))}</code></pre></div>`);
+      continue;
     }
-    if (/^#{1,6}\s/.test(l)) { out.push('<h3>' + inline(l.replace(/^#+\s/, '')) + '</h3>'); i++; continue; }
+    if (/^#{1,6}\s/.test(l)) { out.push('<h3>' + inline(l.replace(/^#+\s/, ''), projet) + '</h3>'); i++; continue; }
+    if (/^(-{3,}|\*{3,})\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
+    if (/^\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\|?[\s:|-]+\|?\s*$/.test(lines[i + 1]) && lines[i + 1].includes('-')) {
+      const cells = r => r.trim().replace(/^\||\|$/g, '').split('|').map(c => inline(c.trim(), projet));
+      const head = cells(l); i += 2; const rows = [];
+      while (i < lines.length && /^\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
+      out.push('<div class="tableau"><table><thead><tr>' + head.map(c => '<th>' + c + '</th>').join('') + '</tr></thead><tbody>' +
+        rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>');
+      continue;
+    }
+    if (/^>/.test(l)) {
+      const q = []; while (i < lines.length && /^>/.test(lines[i])) q.push(inline(lines[i++].replace(/^>\s?/, ''), projet));
+      out.push('<blockquote>' + q.join('<br>') + '</blockquote>'); continue;
+    }
     if (/^\s*[-*•]\s/.test(l)) {
       const items = [];
-      while (i < lines.length && /^\s*[-*•]\s/.test(lines[i])) items.push('<li>' + inline(lines[i++].replace(/^\s*[-*•]\s/, '')) + '</li>');
+      while (i < lines.length && /^\s*[-*•]\s/.test(lines[i])) items.push('<li>' + inline(lines[i++].replace(/^\s*[-*•]\s(\[[ xX]\]\s)?/, (m, c) => c ? (/x/i.test(c) ? '☑ ' : '☐ ') : ''), projet) + '</li>');
       out.push('<ul>' + items.join('') + '</ul>'); continue;
     }
     if (/^\s*\d+[.)]\s/.test(l)) {
-      const items = [];
-      while (i < lines.length && /^\s*\d+[.)]\s/.test(lines[i])) items.push('<li>' + inline(lines[i++].replace(/^\s*\d+[.)]\s/, '')) + '</li>');
-      out.push('<ol>' + items.join('') + '</ol>'); continue;
+      const items = []; const start = parseInt(l, 10) || 1;
+      while (i < lines.length && /^\s*\d+[.)]\s/.test(lines[i])) items.push('<li>' + inline(lines[i++].replace(/^\s*\d+[.)]\s/, ''), projet) + '</li>');
+      out.push(`<ol start="${start}">` + items.join('') + '</ol>'); continue;
     }
     if (!l.trim()) { i++; continue; }
-    const para = [];
-    while (i < lines.length && lines[i].trim() && !/^(```|#{1,6}\s|\s*[-*•]\s|\s*\d+[.)]\s)/.test(lines[i])) para.push(inline(lines[i++]));
+    const para = [inline(lines[i++], projet)];
+    while (i < lines.length && lines[i].trim() && !BLOC.test(lines[i])) para.push(inline(lines[i++], projet));
     out.push('<p>' + para.join('<br>') + '</p>');
   }
   return out.join('');
 }
+document.addEventListener('click', e => {
+  const b = e.target.closest('.copier');
+  if (b) { const code = b.closest('.code').querySelector('code').textContent; navigator.clipboard.writeText(code).then(() => { b.textContent = 'Copié ✓'; setTimeout(() => { b.textContent = 'Copier'; }, 1500); }); return; }
+  const img = e.target.closest('img.dans-texte, img.vignette');
+  if (img) { const f = h('div', { class: 'visionneuse', onclick: () => f.remove() }, h('img', { src: img.src })); document.body.append(f); }
+});
+function texteSimple(md) {
+  return md.replace(/```[\s\S]*?```/g, ' (bloc de code) ').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, 'le lien').replace(/[*_`#>|~]/g, '').replace(/\n+/g, '. ');
+}
+
+// ---------- voix ----------
+const Reco = window.SpeechRecognition || window.webkitSpeechRecognition;
+let voixBouton = null;
+function parler(texte, bouton) {
+  if (!('speechSynthesis' in window)) return toast('La lecture à voix haute n\'est pas disponible sur ce téléphone.');
+  const meme = voixBouton && voixBouton === bouton;
+  speechSynthesis.cancel();
+  document.querySelectorAll('.parler.actif').forEach(b => b.classList.remove('actif'));
+  voixBouton = null;
+  if (meme) return;
+  const u = new SpeechSynthesisUtterance(texteSimple(texte));
+  u.lang = 'fr-FR';
+  const v = speechSynthesis.getVoices().filter(x => /^fr/i.test(x.lang));
+  const choix = v.find(x => /fr-BE/i.test(x.lang)) || v.find(x => /fr-FR/i.test(x.lang)) || v[0];
+  if (choix) u.voice = choix;
+  u.rate = pref.get('vitesse', 1.05);
+  voixBouton = bouton; bouton.classList.add('actif');
+  u.onend = u.onerror = () => { bouton.classList.remove('actif'); if (voixBouton === bouton) voixBouton = null; };
+  speechSynthesis.speak(u);
+}
+if ('speechSynthesis' in window) speechSynthesis.getVoices();
 
 // ---------- connexion ----------
 function afficherConnexion() {
@@ -90,44 +157,61 @@ function afficherConnexion() {
     h('img', { src: '/icone-192.png', alt: '' }), h('h2', {}, 'Claude VPS'), h('p', {}, 'Ton Claude, sur ton serveur.'),
     h('form', { onsubmit: async e => {
       e.preventDefault(); btn.disabled = true; err.textContent = '';
-      try { await api('/api/login', { password: mdp.value }); mdp.value = ''; route(); }
+      try { await api('/api/login', { password: mdp.value }); mdp.value = ''; await demarrer(); }
       catch (x) { err.textContent = x.message; btn.disabled = false; }
     } }, h('input', { type: 'text', name: 'username', value: 'elproduktor', autocomplete: 'username', hidden: true }), mdp, btn, err)));
   mdp.focus();
 }
+function basculerLecture() {
+  const auto = pref.get('lectureAuto', false);
+  pref.set('lectureAuto', !auto); toast(auto ? 'Lecture automatique coupée' : 'Lecture automatique activée');
+}
+function menuGeneral() {
+  feuille([
+    { nom: (pref.get('lectureAuto', false) ? '✓ ' : '') + 'Lire les réponses à voix haute automatiquement', faire: basculerLecture },
+    { nom: 'Ouvrir la page des aperçus', faire: () => window.open(infos.apercu || '/', '_blank') },
+    { nom: 'Se déconnecter', danger: true, faire: async () => { await api('/api/logout', {}); afficherConnexion(); } },
+  ]);
+}
 
 // ---------- projets ----------
 async function vueProjets() {
-  entete('Mes projets', null, () => feuille([{ nom: 'Se déconnecter', danger: true, faire: async () => { await api('/api/logout', {}); afficherConnexion(); } }]));
+  entete('Mes projets', null, menuGeneral);
   vue.className = '';
   const liste = h('div', { class: 'liste' }, h('div', { class: 'vide' }, 'Chargement…'));
   const nom = h('input', { placeholder: 'Nom du nouveau projet', maxlength: 60 });
+  const depot = h('input', { placeholder: 'Ou copier un dépôt GitHub (ex. app-courses)', maxlength: 120, autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
   const err = h('div', { class: 'erreur' });
-  vue.replaceChildren(
-    h('form', { class: 'nouveau', onsubmit: async e => {
-      e.preventDefault(); err.textContent = '';
-      try { const d = await api('/api/projects', { name: nom.value }); location.hash = '#/p/' + enc(d.name); }
-      catch (x) { err.textContent = x.message; }
-    } }, nom, h('button', { class: 'bouton', type: 'submit' }, 'Créer')), err, liste);
+  const btn = h('button', { class: 'bouton', type: 'submit' }, 'Créer le projet');
+  const plus = h('details', { class: 'creer' }, h('summary', {}, '+ Nouveau projet'),
+    h('form', { onsubmit: async e => {
+      e.preventDefault(); err.textContent = ''; btn.disabled = true; btn.textContent = depot.value.trim() ? 'Copie en cours…' : 'Création…';
+      try { const d = await api('/api/projects', { name: nom.value, repo: depot.value }); location.hash = '#/p/' + enc(d.name); }
+      catch (x) { err.textContent = x.message; btn.disabled = false; btn.textContent = 'Créer le projet'; }
+    } }, nom, depot, btn, err));
+  vue.replaceChildren(plus, liste);
   const d = await api('/api/projects');
+  if (!d.projects.length) plus.open = true;
   liste.replaceChildren(...(d.projects.length ? d.projects.map(p =>
     h('button', { class: 'element', onclick: () => { location.hash = '#/p/' + enc(p.name); } },
-      h('span', { class: 'pastille' }, '📁'), h('span', { class: 'nom' }, p.name), h('span', { class: 'info' }, quand(p.updated))))
-    : [h('div', { class: 'vide' }, 'Aucun projet pour l\'instant. Donne un nom ci-dessus pour en créer un.')]));
+      h('span', { class: 'pastille' }, p.git ? '🌐' : '📁'), h('span', { class: 'nom' }, p.name), h('span', { class: 'info' }, quand(p.updated))))
+    : [h('div', { class: 'vide' }, 'Aucun projet pour l\'instant. Crée-en un ci-dessus, ou copie une de tes apps depuis GitHub.')]));
 }
 
 async function vueProjet(projet, onglet, chemin) {
-  entete(projet, '#/', null);
+  entete(projet, '#/', menuGeneral);
   vue.className = '';
   const corps = h('div');
-  const tab = (id, nom) => h('button', { class: onglet === id ? 'actif' : '', onclick: () => { location.hash = '#/p/' + enc(projet) + (id === 'f' ? '/f/' : ''); } }, nom);
-  vue.replaceChildren(h('div', { class: 'onglets' }, tab('d', 'Discussions'), tab('f', 'Fichiers')), corps);
+  const base = '#/p/' + enc(projet);
+  const tab = (id, nom, cible) => h('button', { class: onglet === id ? 'actif' : '', onclick: () => { location.hash = cible; } }, nom);
+  vue.replaceChildren(h('div', { class: 'onglets' }, tab('d', 'Discussions', base), tab('f', 'Fichiers', base + '/f/'), tab('g', 'En ligne', base + '/g')), corps);
   if (onglet === 'f') return vueFichiers(projet, chemin || '', corps);
+  if (onglet === 'g') return vueEnLigne(projet, corps);
   corps.replaceChildren(h('div', { class: 'liste' },
-    h('button', { class: 'bouton', onclick: () => { location.hash = '#/p/' + enc(projet) + '/c/nouvelle'; } }, '+ Nouvelle discussion')));
+    h('button', { class: 'bouton', onclick: () => { location.hash = base + '/c/nouvelle'; } }, '+ Nouvelle discussion')));
   const d = await api('/api/conversations?project=' + enc(projet));
   corps.append(h('div', { class: 'liste' }, d.conversations.length ? d.conversations.map(c =>
-    h('button', { class: 'element', onclick: () => { location.hash = '#/p/' + enc(projet) + '/c/' + c.id; } },
+    h('button', { class: 'element', onclick: () => { location.hash = base + '/c/' + c.id; } },
       h('span', { class: 'nom' }, c.title || 'Discussion'),
       c.running ? h('span', { class: 'travaille' }, 'en cours…') : h('span', { class: 'info' }, quand(c.updated))))
     : h('div', { class: 'vide' }, 'Pas encore de discussion dans ce projet.')));
@@ -137,54 +221,171 @@ async function vueFichiers(projet, chemin, corps) {
   const d = await api('/api/files?project=' + enc(projet) + '&path=' + enc(chemin));
   const base = '#/p/' + enc(projet) + '/f/';
   const parent = chemin.split('/').slice(0, -1).join('/');
+  const apercu = (infos.apercu || '') + '/p/' + enc(projet) + '/' + (chemin ? encChemin(chemin) : '');
   const items = [h('div', { class: 'chemin' }, '📂 ' + projet + (chemin ? ' / ' + chemin.split('/').join(' / ') : ''))];
   if (chemin) items.push(h('button', { class: 'element', onclick: () => { location.hash = base + enc(parent); } }, h('span', { class: 'pastille' }, '↩'), h('span', { class: 'nom' }, 'Dossier précédent')));
   if (d.type === 'dir') {
+    items.push(h('a', { class: 'element', href: apercu + (chemin ? '/' : ''), target: '_blank', rel: 'noopener' },
+      h('span', { class: 'pastille' }, '👁'), h('span', { class: 'nom' }, 'Ouvrir ce dossier en aperçu')));
     if (!d.entries.length) items.push(h('div', { class: 'vide' }, 'Ce dossier est vide. Demande à Claude d\'y créer des fichiers.'));
     for (const e of d.entries) {
       const p = chemin ? chemin + '/' + e.name : e.name;
       items.push(h('button', { class: 'element', onclick: () => { location.hash = base + enc(p); } },
-        h('span', { class: 'pastille' }, e.dir ? '📁' : '📄'), h('span', { class: 'nom' }, e.name), e.dir ? null : h('span', { class: 'info' }, taille(e.size))));
+        h('span', { class: 'pastille' }, e.dir ? '📁' : /\.(png|jpe?g|gif|webp|svg)$/i.test(e.name) ? '🖼' : '📄'), h('span', { class: 'nom' }, e.name), e.dir ? null : h('span', { class: 'info' }, taille(e.size))));
     }
-  } else if (d.tooBig) items.push(h('div', { class: 'vide' }, 'Fichier trop gros pour être affiché (' + taille(d.size) + ').'));
-  else if (d.binary) items.push(h('div', { class: 'vide' }, 'Ce fichier n\'est pas du texte (' + taille(d.size) + ').'));
-  else items.push(h('pre', { class: 'fichier' }, d.content));
+  } else {
+    items.push(h('div', { class: 'actions-fichier' },
+      h('a', { class: 'bouton second', href: rawUrl(projet, chemin, true) }, 'Télécharger'),
+      /\.html?$/i.test(chemin) ? h('a', { class: 'bouton second', target: '_blank', rel: 'noopener', href: apercu }, 'Ouvrir l\'aperçu') : null));
+    if (d.image) items.push(h('img', { class: 'vignette grande', src: rawUrl(projet, chemin) }));
+    else if (d.tooBig) items.push(h('div', { class: 'vide' }, 'Fichier trop gros pour être affiché (' + taille(d.size) + ').'));
+    else if (d.binary) items.push(h('div', { class: 'vide' }, 'Ce fichier n\'est pas du texte (' + taille(d.size) + ').'));
+    else items.push(h('pre', { class: 'fichier' }, d.content));
+  }
   corps.replaceChildren(h('div', { class: 'liste' }, items));
 }
 
+async function vueEnLigne(projet, corps) {
+  corps.replaceChildren(h('div', { class: 'vide' }, 'Chargement…'));
+  const d = await api('/api/git?project=' + enc(projet));
+  if (!d.repo) {
+    corps.replaceChildren(h('div', { class: 'liste' }, h('div', { class: 'carte-info' },
+      h('h3', {}, 'Ce projet n\'est pas relié à GitHub'),
+      h('p', {}, 'Pour mettre une app en ligne, crée un projet en copiant son dépôt GitHub (« + Nouveau projet », puis le champ « copier un dépôt »). Ensuite, ce bouton enverra les changements de Claude sur GitHub, et Coolify mettra l\'app à jour.'))));
+    return;
+  }
+  const depot = d.remote.replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '');
+  const nb = d.changes.length;
+  const msg = h('input', { placeholder: 'Ce qui a changé (facultatif)', maxlength: 200 });
+  const err = h('div', { class: 'erreur' });
+  const ok = h('div', { class: 'succes' });
+  const btn = h('button', { class: 'bouton', disabled: !nb && !d.ahead }, 'Mettre en ligne');
+  btn.onclick = () => feuille([{ nom: 'Oui, mettre en ligne', fort: true, faire: async () => {
+    btn.disabled = true; btn.textContent = 'Envoi en cours…'; err.textContent = ''; ok.textContent = '';
+    try {
+      const r = await api('/api/git/publish', { project: projet, message: msg.value });
+      ok.textContent = 'C\'est envoyé sur GitHub (branche ' + r.branch + '). Si l\'app est reliée à Coolify, elle se met à jour dans quelques minutes.';
+      btn.textContent = 'Envoyé ✓';
+    } catch (x) { err.textContent = x.message; btn.disabled = false; btn.textContent = 'Mettre en ligne'; }
+  } }], `Envoyer ${nb ? nb + ' changement' + (nb > 1 ? 's' : '') : 'les enregistrements'} sur GitHub (${depot}, branche ${d.branch}) ? L'app en ligne sera mise à jour.`);
+  const codes = { M: 'modifié', A: 'ajouté', D: 'supprimé', R: 'renommé', '??': 'nouveau' };
+  corps.replaceChildren(h('div', { class: 'liste' },
+    h('div', { class: 'carte-info' },
+      h('div', {}, '🌐 ', h('strong', {}, depot), ' · branche ', h('strong', {}, d.branch)),
+      h('div', { class: 'info' }, 'Dernier enregistrement : ' + (d.last || '—')),
+      !d.github ? h('div', { class: 'erreur' }, 'Il manque la clé GitHub : ajoute GITHUB_TOKEN dans Coolify pour pouvoir mettre en ligne.') : null),
+    h('h3', { class: 'sous-titre' }, nb ? `${nb} changement${nb > 1 ? 's' : ''} pas encore en ligne` : (d.ahead ? `${d.ahead} enregistrement(s) pas encore en ligne` : 'Tout est déjà en ligne ✓')),
+    ...d.changes.slice(0, 100).map(c => h('div', { class: 'element petit' }, h('span', { class: 'nom' }, c.file), h('span', { class: 'info' }, codes[c.code] || codes[c.code[0]] || c.code))),
+    nb || d.ahead ? msg : null, btn, err, ok));
+}
+
 // ---------- discussion ----------
+async function preparerImage(file) {
+  if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 1.2e6) return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+    return blob ? new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+  } catch { return file; }
+}
+
 async function vueChat(projet, id) {
   vue.className = 'chat';
   let convId = id === 'nouvelle' ? null : id;
   const fil = h('div', { id: 'fil' });
   const zone = h('textarea', { rows: 1, placeholder: 'Écris à Claude…', enterkeyhint: 'send' });
   const btn = h('button', { id: 'envoyer', 'aria-label': 'Envoyer' }, '↑');
-  vue.replaceChildren(fil, h('div', { id: 'saisie' }, zone, btn));
-  let source = null, enCours = false, bulle = null, dernier = 0;
+  const fichier = h('input', { type: 'file', multiple: true, hidden: true });
+  const trombone = h('button', { class: 'outil-saisie', 'aria-label': 'Joindre une photo ou un fichier', onclick: () => fichier.click() }, '📎');
+  const micro = Reco ? h('button', { class: 'outil-saisie', 'aria-label': 'Dicter' }, '🎤') : null;
+  const joints = h('div', { class: 'joints' });
+  vue.replaceChildren(fil, h('div', { id: 'saisie-zone' }, joints, h('div', { id: 'saisie' }, trombone, micro, zone, btn, fichier)));
+  let source = null, enCours = false, bulle = null, dernier = 0, attente = [];
   const enBas = () => { fil.scrollTop = fil.scrollHeight; };
-  const presDuBas = () => fil.scrollHeight - fil.scrollTop - fil.clientHeight < 120;
+  const presDuBas = () => fil.scrollHeight - fil.scrollTop - fil.clientHeight < 140;
   const ajuste = () => { zone.style.height = 'auto'; zone.style.height = Math.min(zone.scrollHeight, innerHeight * 0.4) + 'px'; };
   zone.addEventListener('input', ajuste);
   const etat = (v) => { enCours = v; btn.classList.toggle('stop', v); btn.textContent = v ? '■' : '↑'; btn.setAttribute('aria-label', v ? 'Arrêter' : 'Envoyer'); };
 
-  function msgMoi(t) { fil.append(h('div', { class: 'msg moi' }, h('div', { class: 'bulle' }, t))); }
+  // Pièces jointes
+  function dessinerJoints() {
+    joints.replaceChildren(...attente.map((a, i) => h('div', { class: 'joint' + (a.erreur ? ' en-erreur' : '') },
+      a.apercu ? h('img', { src: a.apercu }) : h('span', { class: 'joint-icone' }, '📄'),
+      h('span', { class: 'joint-nom' }, a.erreur || (a.path ? a.nom : 'Envoi…')),
+      h('button', { 'aria-label': 'Retirer', onclick: () => { attente.splice(i, 1); dessinerJoints(); } }, '✕'))));
+  }
+  fichier.onchange = async () => {
+    const liste = [...fichier.files].slice(0, 10); fichier.value = '';
+    for (const f0 of liste) {
+      const a = { nom: f0.name, apercu: f0.type.startsWith('image/') ? URL.createObjectURL(f0) : null };
+      attente.push(a); dessinerJoints();
+      try {
+        const f = await preparerImage(f0);
+        const r = await fetch('/api/upload?project=' + enc(projet) + '&name=' + enc(f.name), { method: 'POST', body: f, headers: { 'Content-Type': 'application/octet-stream' } });
+        const d = await r.json().catch(() => ({}));
+        if (r.status === 401) { afficherConnexion(); return; }
+        if (!r.ok) throw new Error(d.error || 'Envoi impossible');
+        a.path = d.path;
+      } catch (x) { a.erreur = x.message; }
+      dessinerJoints();
+    }
+  };
+
+  // Dictée
+  if (micro) {
+    let reco = null;
+    micro.onclick = () => {
+      if (reco) { reco.stop(); return; }
+      reco = new Reco(); reco.lang = 'fr-FR'; reco.interimResults = true; reco.continuous = false;
+      const avant = zone.value ? zone.value.replace(/\s*$/, ' ') : '';
+      reco.onresult = e => { let t = ''; for (const r of e.results) t += r[0].transcript; zone.value = avant + t; ajuste(); };
+      reco.onerror = e => { if (e.error === 'not-allowed') toast('Autorise le micro pour cette appli dans les réglages du téléphone.'); };
+      reco.onend = () => { reco = null; micro.classList.remove('ecoute'); };
+      micro.classList.add('ecoute');
+      try { reco.start(); } catch { reco = null; micro.classList.remove('ecoute'); }
+    };
+  }
+
+  function msgMoi(t, pieces) {
+    const imgs = (pieces || []).filter(p => /\.(png|jpe?g|gif|webp)$/i.test(p));
+    const autres = (pieces || []).filter(p => !imgs.includes(p));
+    fil.append(h('div', { class: 'msg moi' }, h('div', { class: 'bulle' },
+      imgs.length ? h('div', { class: 'vignettes' }, imgs.map(p => h('img', { class: 'vignette', src: rawUrl(projet, p), loading: 'lazy' }))) : null,
+      autres.map(p => h('a', { class: 'fichier-joint', href: rawUrl(projet, p, true) }, '📄 ' + p.split('/').pop().replace(/^\d{8}-\d{6}-[0-9a-f]{4}-/, ''))),
+      t)));
+  }
   function msgClaude() {
     const el = h('div', { class: 'msg claude' });
+    const corps = h('div');
+    const pied = h('div', { class: 'pied' });
+    el.append(corps, pied);
     fil.append(el);
-    let txt = null, brut = '';
+    let txt = null, brut = '', tout = '';
     return {
-      el,
-      texte(t) { if (!txt) { txt = h('div', { class: 'texte' }); brut = ''; el.append(txt); } brut += t; txt.innerHTML = markdown(brut); },
-      outil(t) { txt = null; el.append(h('div', {}, h('span', { class: 'outil' }, '⚙︎ ' + t))); },
-      erreur(t) { el.append(h('div', { class: 'err' }, t)); },
-      attente(on) { const p = $('.points', el); if (on && !p) el.append(h('div', { class: 'points' }, h('span'), h('span'), h('span'))); if (!on && p) p.remove(); },
+      get texteComplet() { return tout; },
+      texte(t) { if (!txt) { txt = h('div', { class: 'texte' }); brut = ''; corps.append(txt); } brut += t; tout += t; txt.innerHTML = markdown(brut, projet); },
+      outil(t) { txt = null; tout += '\n'; corps.append(h('div', {}, h('span', { class: 'outil' }, '⚙︎ ' + t))); },
+      erreur(t) { corps.append(h('div', { class: 'err' }, t)); },
+      attente(on) { const p = $('.points', corps); if (on && !p) corps.append(h('div', { class: 'points' }, h('span'), h('span'), h('span'))); if (!on && p) p.remove(); },
+      finir() {
+        if (!tout.trim()) return null;
+        const parlerBtn = h('button', { class: 'pied-btn parler', 'aria-label': 'Écouter' }, '🔊');
+        parlerBtn.onclick = () => parler(tout, parlerBtn);
+        const copier = h('button', { class: 'pied-btn', 'aria-label': 'Copier' }, '⧉');
+        copier.onclick = () => navigator.clipboard.writeText(tout.trim()).then(() => toast('Réponse copiée'));
+        pied.replaceChildren(parlerBtn, copier);
+        return parlerBtn;
+      },
     };
   }
   function afficher(c) {
     fil.replaceChildren();
     for (const m of c.messages) {
-      if (m.role === 'user') msgMoi(m.text);
-      else { const b = msgClaude(); for (const p of m.parts || []) p.t === 'text' ? b.texte(p.v) : b.outil(p.v); if (m.error) b.erreur(m.error); }
+      if (m.role === 'user') msgMoi(m.text, m.attachments);
+      else { const b = msgClaude(); for (const p of m.parts || []) p.t === 'text' ? b.texte(p.v) : b.outil(p.v); if (m.error) b.erreur(m.error); b.finir(); }
     }
   }
   function ecouter() {
@@ -199,56 +400,61 @@ async function vueChat(projet, id) {
       if (ev.type === 'text') { bulle.attente(false); bulle.texte(ev.text); bulle.attente(true); }
       else if (ev.type === 'tool') { bulle.attente(false); bulle.outil(ev.text); bulle.attente(true); }
       else if (ev.type === 'error') { bulle.attente(false); bulle.erreur(ev.text); }
-      else if (ev.type === 'done') { bulle.attente(false); source.close(); source = null; etat(false); }
+      else if (ev.type === 'done') {
+        bulle.attente(false); source.close(); source = null; etat(false);
+        const b = bulle.finir();
+        if (b && pref.get('lectureAuto', false) && document.visibilityState === 'visible') parler(bulle.texteComplet, b);
+      }
       if (bas) enBas();
     };
-    source.onerror = () => {
-      // Le téléphone a coupé (écran éteint...) : on recharge la discussion quand il revient.
-      if (source && source.readyState === EventSource.CLOSED) { source = null; recharger(); }
-    };
+    source.onerror = () => { if (source && source.readyState === EventSource.CLOSED) { source = null; recharger(); } };
   }
   async function recharger() {
     if (!convId) return;
     const c = await api('/api/conversation?project=' + enc(projet) + '&id=' + convId);
     entete(c.title || 'Discussion', '#/p/' + enc(projet), menuChat);
     afficher(c); dernier = 0;
-    if (c.running) {
-      // On rejoue le travail en cours depuis le début.
-      ecouter();
-    } else { etat(false); enBas(); }
+    if (c.running) ecouter(); else { etat(false); enBas(); }
   }
   function menuChat() {
     feuille([
       { nom: 'Nouvelle discussion', faire: () => { location.hash = '#/p/' + enc(projet) + '/c/nouvelle'; } },
       { nom: 'Voir les fichiers du projet', faire: () => { location.hash = '#/p/' + enc(projet) + '/f/'; } },
+      { nom: 'Mettre en ligne', faire: () => { location.hash = '#/p/' + enc(projet) + '/g'; } },
+      { nom: (pref.get('lectureAuto', false) ? '✓ ' : '') + 'Lire les réponses à voix haute', faire: basculerLecture },
       ...(convId ? [{ nom: 'Supprimer cette discussion', danger: true, faire: async () => {
-        try { await api('/api/conversation/delete', { project: projet, id: convId }); location.hash = '#/p/' + enc(projet); } catch (x) { alert(x.message); }
+        try { await api('/api/conversation/delete', { project: projet, id: convId }); location.hash = '#/p/' + enc(projet); } catch (x) { toast(x.message); }
       } }] : []),
     ]);
   }
   async function envoyer() {
     if (enCours) { await api('/api/stop', { id: convId }).catch(() => {}); return; }
-    const t = zone.value.trim(); if (!t) return;
+    if (attente.some(a => !a.path && !a.erreur)) return toast('Attends la fin de l\'envoi des fichiers.');
+    const pieces = attente.filter(a => a.path).map(a => a.path);
+    const t = zone.value.trim(); if (!t && !pieces.length) return;
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
     btn.disabled = true;
     try {
-      const d = await api('/api/chat', { project: projet, id: convId, message: t });
-      zone.value = ''; ajuste();
-      msgMoi(t);
-      if (!convId) { convId = d.id; history.replaceState(null, '', '#/p/' + enc(projet) + '/c/' + convId); entete(t.slice(0, 60), '#/p/' + enc(projet), menuChat); }
+      const d = await api('/api/chat', { project: projet, id: convId, message: t, attachments: pieces });
+      zone.value = ''; ajuste(); attente = []; dessinerJoints();
+      const vide = $('.vide', fil); if (vide) vide.remove();
+      msgMoi(t || 'Regarde les fichiers joints.', pieces);
+      if (!convId) { convId = d.id; history.replaceState(null, '', '#/p/' + enc(projet) + '/c/' + convId); entete((t || 'Fichiers joints').slice(0, 60), '#/p/' + enc(projet), menuChat); }
       dernier = 0; ecouter();
-    } catch (x) { if (x.message !== 'connexion') { const b = msgClaude(); b.erreur(x.message); enBas(); } }
+    } catch (x) { if (x.message !== 'connexion') toast(x.message); }
     btn.disabled = false;
   }
   btn.onclick = envoyer;
-  zone.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); envoyer(); } });
+  zone.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !matchMedia('(pointer: coarse)').matches) { e.preventDefault(); envoyer(); } });
   const reveil = () => { if (document.visibilityState === 'visible' && enCours && !source) recharger(); };
   document.addEventListener('visibilitychange', reveil);
-  quitter = () => { if (source) source.close(); document.removeEventListener('visibilitychange', reveil); };
+  quitter = () => { if (source) source.close(); document.removeEventListener('visibilitychange', reveil); if ('speechSynthesis' in window) speechSynthesis.cancel(); };
 
   if (convId) await recharger();
   else {
     entete('Nouvelle discussion', '#/p/' + enc(projet), menuChat); etat(false);
-    fil.append(h('div', { class: 'vide' }, 'Projet « ' + projet + ' ». Demande à Claude ce que tu veux : il peut lire et modifier les fichiers de ce projet.'));
+    fil.append(h('div', { class: 'vide' }, h('div', { class: 'accueil-titre' }, 'Projet « ' + projet + ' »'),
+      'Demande à Claude ce que tu veux. Il peut modifier les fichiers du projet, regarder tes photos (📎), te donner des liens pour tester, et tu peux lui parler (🎤).'));
     zone.focus();
   }
 }
@@ -262,6 +468,7 @@ async function route() {
       const projet = decodeURIComponent(parts[1]);
       if (parts[2] === 'c' && parts[3]) return await vueChat(projet, parts[3]);
       if (parts[2] === 'f') return await vueProjet(projet, 'f', decodeURIComponent(parts.slice(3).join('/')));
+      if (parts[2] === 'g') return await vueProjet(projet, 'g');
       return await vueProjet(projet, 'd');
     }
     await vueProjets();
@@ -270,8 +477,14 @@ async function route() {
       h('button', { class: 'bouton second', onclick: () => { location.hash = '#/'; route(); } }, 'Retour aux projets')));
   }
 }
+async function demarrer() {
+  infos = await api('/api/me');
+  const r = new URLSearchParams(location.search).get('retour');
+  if (r) { history.replaceState(null, '', '/' + location.hash); location.href = '/api/passe?r=' + enc(r); return; }
+  route();
+}
 addEventListener('hashchange', route);
 (async () => {
-  try { await api('/api/me'); route(); } catch (x) { if (x.message !== 'connexion') vue.replaceChildren(h('div', { class: 'vide' }, 'Serveur injoignable. Vérifie ta connexion puis rouvre l\'appli.')); }
+  try { await demarrer(); } catch (x) { if (x.message !== 'connexion') vue.replaceChildren(h('div', { class: 'vide' }, 'Serveur injoignable. Vérifie ta connexion puis rouvre l\'appli.')); }
 })();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Lance l'app du projet en aperçu (une seule à la fois), visible sur https://dev.<domaine>/
+# Exemple : apercu-lancer "npm run dev"
+[ -z "$1" ] && { echo "Utilisation : apercu-lancer \"commande\" (l'app doit écouter sur le port ${PORT:-3000}, adresse 0.0.0.0)"; exit 1; }
+D=/tmp/apercu; mkdir -p "$D"
+apercu-arreter >/dev/null 2>&1
+export PORT="${PORT:-3000}" HOST=0.0.0.0 HOSTNAME=0.0.0.0 BROWSER=none
+setsid sh -c "$1" >"$D/journal.txt" 2>&1 < /dev/null &
+echo $! > "$D/pid"
+i=0
+while [ $i -lt 60 ]; do
+  if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/"; then
+    echo "Aperçu prêt. Lien à donner : https://dev.${BASE_DOMAIN:-62-77-157-118.sslip.io}/"
+    exit 0
+  fi
+  if ! kill -0 "$(cat "$D/pid")" 2>/dev/null; then echo "L'app s'est arrêtée. Fin du journal :"; tail -n 30 "$D/journal.txt"; exit 1; fi
+  sleep 1; i=$((i+1))
+done
+echo "L'app ne répond pas sur le port $PORT après 60 secondes. Fin du journal :"; tail -n 30 "$D/journal.txt"; exit 1

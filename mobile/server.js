@@ -1,7 +1,13 @@
-// Claude mobile (elproduktor) : une petite appli pour le téléphone qui pilote Claude Code
-// sur le VPS, branché sur Free Claude Code (fcc:8082). Aucun secret dans ce fichier.
+// Claude VPS (elproduktor) : l'appli du téléphone qui pilote Claude Code sur le VPS,
+// branché sur Free Claude Code (fcc:8082). Aucun secret dans ce fichier.
+//
+// Qui fait quoi dans le conteneur :
+// - ce serveur tourne en root (pour garder le mot de passe et la clé GitHub hors de portée de Claude) ;
+// - Claude Code tourne sous l'utilisateur « claude » (1001, groupe 1000) : il ne voit que les projets ;
+// - git (clone, mise en ligne) tourne sous l'utilisateur 1000, comme le bureau.
 'use strict';
 const http = require('http');
+const net = require('net');
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
@@ -16,68 +22,96 @@ const FCC_URL = process.env.FCC_URL || 'http://fcc:8082';
 const TOKEN_FILE = process.env.FCC_TOKEN_FILE || '/fcc-lien/desktop-token';
 const CLAUDE_BIN = process.env.CLAUDE_BIN || 'claude';
 const MAX_JOBS = Number(process.env.MAX_JOBS || 2);
+const BASE = process.env.BASE_DOMAIN || '62-77-157-118.sslip.io';
+const APP_URL = `https://claude.${BASE}`;
+const APERCU_URL = `https://apercu.${BASE}`;
+const DEV_URL = `https://dev.${BASE}`;
+const DEV_PORT = Number(process.env.DEV_PORT || 3000);
+const MODELE_IMAGES = process.env.MODELE_IMAGES || '';
+const GITHUB_OWNER = process.env.GITHUB_OWNER || 'elproduktorone';
+const CLAUDE_UID = Number(process.env.CLAUDE_UID ?? 1001);
+const SHARED_UID = Number(process.env.SHARED_UID ?? 1000);
+const SHARED_GID = Number(process.env.SHARED_GID ?? 1000);
+const CLAUDE_HOME = process.env.CLAUDE_HOME || path.join(DATA, 'claude');
+const GIT_HOME = process.env.GIT_HOME || path.join(DATA, 'git');
+const AS_ROOT = process.getuid && process.getuid() === 0;
 const COOKIE_DAYS = 90;
 const CONV_DIR = path.join(DATA, 'conversations');
+const RECUS = 'fichiers-recus';
 
-// Le mot de passe vient de Coolify. On ne garde que son empreinte, puis on l'efface de l'environnement.
+// Secrets : lus une fois, puis retirés de l'environnement.
 const PASSWORD = process.env.MOBILE_PASSWORD || '';
-delete process.env.MOBILE_PASSWORD;
-delete process.env.PASSWORD;
+const GITHUB_TOKEN = (process.env.GITHUB_TOKEN || '').trim();
+for (const k of ['MOBILE_PASSWORD', 'PASSWORD', 'GITHUB_TOKEN']) delete process.env[k];
 if (!PASSWORD) { console.error('[mobile] MOBILE_PASSWORD manquant'); process.exit(1); }
 const PW_HASH = crypto.createHash('sha256').update(PASSWORD).digest();
 
 fs.mkdirSync(DATA, { recursive: true });
 fs.mkdirSync(PROJETS, { recursive: true });
-fs.mkdirSync(CONV_DIR, { recursive: true });
+fs.mkdirSync(CONV_DIR, { recursive: true, mode: 0o700 });
 const SECRET_FILE = path.join(DATA, '.cle-session');
 if (!fs.existsSync(SECRET_FILE)) fs.writeFileSync(SECRET_FILE, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
 const SECRET = fs.readFileSync(SECRET_FILE, 'utf8').trim();
 
 // ---------- session (cookie signé) ----------
-function sign(exp) {
-  return crypto.createHmac('sha256', SECRET).update(String(exp)).update(PW_HASH).digest('base64url');
+function sign(...parts) {
+  const h = crypto.createHmac('sha256', SECRET);
+  for (const p of parts) h.update(String(p)).update('|');
+  return h.update(PW_HASH).digest('base64url');
 }
 function makeCookie() {
   const exp = Date.now() + COOKIE_DAYS * 864e5;
-  return `cs=${exp}.${sign(exp)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${COOKIE_DAYS * 86400}`;
+  return `cs=${exp}.${sign('s', exp)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${COOKIE_DAYS * 86400}`;
 }
 function isAuthed(req) {
   const m = /(?:^|;\s*)cs=(\d+)\.([\w-]+)/.exec(req.headers.cookie || '');
-  if (!m) return false;
-  if (Number(m[1]) < Date.now()) return false;
-  const a = Buffer.from(m[2]); const b = Buffer.from(sign(m[1]));
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  if (!m || Number(m[1]) < Date.now()) return false;
+  return safeEq(m[2], sign('s', m[1]));
 }
-const fails = new Map(); // ip -> {n, until}
-function clientIp(req) {
-  return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+function safeEq(a, b) { a = Buffer.from(String(a)); b = Buffer.from(String(b)); return a.length === b.length && crypto.timingSafeEqual(a, b); }
+const fails = new Map();
+function clientIp(req) { return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim(); }
+function hostName(req) { return String(req.headers.host || '').split(':')[0].toLowerCase(); }
+function hostKind(req) {
+  const h = hostName(req);
+  if (h.startsWith('apercu.')) return 'apercu';
+  if (h.startsWith('dev.')) return 'dev';
+  return 'app';
+}
+function okRetour(u) {
+  try { const x = new URL(u); return x.protocol === 'https:' && (x.hostname === `apercu.${BASE}` || x.hostname === `dev.${BASE}`) ? x : null; } catch { return null; }
 }
 
 // ---------- outils ----------
 function send(res, code, obj, headers = {}) {
-  const body = JSON.stringify(obj);
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
-  res.end(body);
+  res.end(JSON.stringify(obj));
 }
-function readBody(req, max = 200000) {
+function redirect(res, to, headers = {}) { res.writeHead(302, { Location: to, 'Cache-Control': 'no-store', ...headers }); res.end(); }
+function readRaw(req, max) {
   return new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
-    req.on('data', c => { size += c.length; if (size > max) { reject(new Error('trop gros')); req.destroy(); } else chunks.push(c); });
-    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch (e) { reject(e); } });
+    req.on('data', c => { size += c.length; if (size > max) { reject(new Error('Fichier trop gros.')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
+async function readBody(req, max = 200000) { const b = await readRaw(req, max); return b.length ? JSON.parse(b.toString('utf8')) : {}; }
 function cleanName(name) {
   name = String(name || '').normalize('NFC').trim().replace(/\s+/g, ' ');
   if (!name || name.length > 60) return null;
   if (!/^[\p{L}\p{N} _.\-()]+$/u.test(name) || name.startsWith('.')) return null;
   return name;
 }
+function cleanFileName(name) {
+  let n = path.basename(String(name || '')).normalize('NFC').replace(/[^\p{L}\p{N}._\- ]+/gu, '_').replace(/\s+/g, '-').replace(/^\.+/, '');
+  return (n || 'fichier').slice(-80);
+}
 function projectDir(name) {
   const n = cleanName(name);
   if (!n) return null;
   const dir = path.join(PROJETS, n);
-  return fs.existsSync(dir) && fs.statSync(dir).isDirectory() ? dir : null;
+  try { return fs.statSync(dir).isDirectory() ? dir : null; } catch { return null; }
 }
 function convDir(project) { return path.join(CONV_DIR, Buffer.from(project).toString('base64url')); }
 function validId(id) { return /^[a-z0-9]{8,40}$/.test(String(id || '')); }
@@ -86,7 +120,7 @@ async function loadConv(project, id) {
 }
 async function saveConv(project, conv) {
   const dir = convDir(project);
-  await fsp.mkdir(dir, { recursive: true });
+  await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
   conv.updated = Date.now();
   const f = path.join(dir, conv.id + '.json');
   await fsp.writeFile(f + '.tmp', JSON.stringify(conv));
@@ -96,22 +130,63 @@ function insideDir(base, rel) {
   const p = path.resolve(base, '.' + path.sep + String(rel || ''));
   return p === base || p.startsWith(base + path.sep) ? p : null;
 }
+async function realInside(base, rel) {
+  const t = insideDir(base, rel);
+  if (!t) return null;
+  try { const r = await fsp.realpath(t); return r === base || r.startsWith(base + path.sep) ? r : null; } catch { return null; }
+}
+async function shareOwner(p, mode) {
+  if (!AS_ROOT) return;
+  try { await fsp.chown(p, SHARED_UID, SHARED_GID); if (mode) await fsp.chmod(p, mode); } catch {}
+}
+function encPath(p) { return p.split('/').map(encodeURIComponent).join('/'); }
+
+// Lance une commande sous l'utilisateur partagé (1000) et renvoie sa sortie.
+function run(cmd, args, { cwd, env = {}, timeout = 120000 } = {}) {
+  return new Promise((resolve) => {
+    const opts = { cwd, env: { PATH: process.env.PATH, HOME: GIT_HOME, LANG: 'C.UTF-8', GIT_TERMINAL_PROMPT: '0', ...env } };
+    if (AS_ROOT) { opts.uid = SHARED_UID; opts.gid = SHARED_GID; }
+    const p = spawn(cmd, args, opts);
+    let out = '', err = '';
+    const t = setTimeout(() => p.kill('SIGKILL'), timeout);
+    p.stdout.on('data', c => { out += c; }); p.stderr.on('data', c => { err += c; });
+    p.stdin.end();
+    p.on('close', code => { clearTimeout(t); resolve({ code, out: out.trim(), err: err.trim() }); });
+    p.on('error', e => { clearTimeout(t); resolve({ code: -1, out: '', err: e.message }); });
+  });
+}
+function gitAuthEnv(url) {
+  if (!GITHUB_TOKEN || !/^https:\/\/github\.com\//.test(url || '')) return {};
+  const v = 'AUTHORIZATION: basic ' + Buffer.from('x-access-token:' + GITHUB_TOKEN).toString('base64');
+  return { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader', GIT_CONFIG_VALUE_0: v };
+}
+function hideToken(s) { return GITHUB_TOKEN ? String(s).split(GITHUB_TOKEN).join('***') : String(s); }
 
 // ---------- Claude Code ----------
-const SYSTEM = [
-  "Tu es Claude, et tu travailles pour elproduktor depuis son téléphone, sur son serveur (VPS).",
-  "Réponds toujours en français simple, avec des phrases courtes : il débute en informatique et lit sur un petit écran.",
-  "Tu travailles dans le dossier du projet en cours. Ne sors pas de ce dossier.",
-  "Ne mets jamais de mot de passe, de clé API ni de jeton dans un fichier ou une réponse.",
-  "Avant de supprimer un fichier ou de faire un changement important, explique ce que tu vas faire et attends son accord dans le message suivant.",
-  "Ne fais pas de git push : la mise en ligne se fera plus tard avec un bouton dédié.",
-  "La marque est « elproduktor ». N'écris jamais son vrai nom.",
-].join(' ');
+function systemPrompt(project) {
+  const p = encPath(project);
+  return [
+    "Tu es Claude, l'assistant d'elproduktor. Tu tournes sur son propre serveur (VPS) et il te parle depuis l'appli « Claude VPS » sur son téléphone.",
+    "Tu es SON Claude principal : ne lui conseille jamais d'aller sur claude.ai, d'utiliser une autre appli ou un autre ordinateur. Tout se fait ici.",
+    "Réponds toujours en français simple, avec des phrases courtes : il débute en informatique et lit sur un petit écran. Évite le jargon (ports, pare-feu, terminal...).",
+    `Tu travailles dans le dossier du projet « ${project} » (${PROJETS}/${project}). Ne sors pas de ce dossier.`,
+    `Il peut t'envoyer des photos et des fichiers : ils arrivent dans le dossier ${RECUS}/ du projet. Les images jointes à un message te sont montrées directement. Pour regarder une autre image, ouvre-la avec l'outil Read.`,
+    "Pour lui montrer une image (capture, image du projet), écris ![description](chemin/relatif/au/projet.png) : elle s'affiche dans la discussion. Pour lui donner un fichier, écris [nom](chemin/relatif/au/projet).",
+    `Pour lui faire tester une page web statique du projet (HTML, CSS, JS), donne-lui ce lien : ${APERCU_URL}/p/${p}/ suivi du chemin du fichier (par exemple ${APERCU_URL}/p/${p}/index.html). Ce lien marche sur son téléphone, protégé par son mot de passe.`,
+    `Pour une app qui a besoin d'un serveur (npm run dev, node, python...), lance-la avec la commande : apercu-lancer "ta commande" (elle doit écouter sur le port ${DEV_PORT}, adresse 0.0.0.0 ; la variable PORT vaut déjà ${DEV_PORT}). Puis donne-lui le lien ${DEV_URL}/ . Un seul aperçu serveur à la fois ; apercu-arreter l'arrête. Ces liens marchent déjà : ne lui parle pas de ports ni de sécurité.`,
+    `Pour vérifier toi-même le résultat, prends une capture au format téléphone : capture <adresse> [fichier.png]. Adresses locales : http://127.0.0.1:${DEV_PORT}/ pour l'aperçu serveur, ou file://${PROJETS}/${project}/chemin.html pour une page. Puis regarde l'image avec Read et montre-la-lui avec ![capture](chemin).`,
+    "Mise en ligne : ne fais jamais git push toi-même. Quand c'est prêt, dis-lui d'appuyer sur « Mettre en ligne » dans l'onglet « En ligne » du projet : l'appli enverra les changements sur GitHub après son accord.",
+    "Ne mets jamais de mot de passe, de clé API ni de jeton dans un fichier ou une réponse.",
+    "Avant de supprimer des fichiers ou de faire un gros changement, explique ce que tu vas faire et attends son accord dans le message suivant.",
+    "La marque est « elproduktor ». N'écris jamais son vrai nom.",
+  ].join('\n');
+}
 const SETTINGS = JSON.stringify({
   permissions: { deny: ['Bash(git push:*)', 'Bash(sudo:*)', 'Bash(rm -rf /:*)', 'Bash(rm -rf ~:*)'] },
 });
+const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 
-const jobs = new Map(); // convId -> job
+const jobs = new Map();
 function runningCount() { let n = 0; for (const j of jobs.values()) if (!j.done) n++; return n; }
 
 function toolSummary(name, input = {}) {
@@ -121,7 +196,12 @@ function toolSummary(name, input = {}) {
     case 'Read': return `Lit ${short(f)}`;
     case 'Write': return `Écrit ${short(f)}`;
     case 'Edit': case 'MultiEdit': case 'NotebookEdit': return `Modifie ${short(f)}`;
-    case 'Bash': return `Commande : ${short(input.command || '')}`;
+    case 'Bash': {
+      const c = String(input.command || '');
+      if (/^\s*capture\s/.test(c)) return 'Prend une capture d\'écran';
+      if (/^\s*apercu-lancer\s/.test(c)) return 'Lance l\'aperçu';
+      return `Commande : ${short(c)}`;
+    }
     case 'Glob': return `Cherche des fichiers : ${short(input.pattern || '')}`;
     case 'Grep': return `Cherche « ${short(input.pattern || '')} »`;
     case 'WebFetch': return `Ouvre ${short(input.url || '')}`;
@@ -132,14 +212,29 @@ function toolSummary(name, input = {}) {
   }
 }
 
-function startJob(project, conv, text) {
+async function buildContent(project, text, attachments) {
+  const content = [];
+  const joints = [];
+  for (const rel of attachments) {
+    const real = await realInside(path.join(PROJETS, project), rel);
+    if (!real) continue;
+    const mime = IMAGE_TYPES[path.extname(real).toLowerCase()];
+    const st = await fsp.stat(real).catch(() => null);
+    if (mime && st && st.size <= 5 * 1024 * 1024) {
+      content.push({ type: 'image', source: { type: 'base64', media_type: mime, data: (await fsp.readFile(real)).toString('base64') } });
+    }
+    joints.push(rel);
+  }
+  let t = text;
+  if (joints.length) t += `\n\n(Fichiers joints, dans le dossier du projet : ${joints.join(', ')})`;
+  content.push({ type: 'text', text: t });
+  return content;
+}
+
+async function startJob(project, conv, text, attachments) {
   const job = { id: conv.id, project, events: [], listeners: new Set(), done: false, parts: [], proc: null };
   jobs.set(conv.id, job);
-  const emit = (ev) => {
-    ev.n = job.events.length + 1;
-    job.events.push(ev);
-    for (const l of job.listeners) l(ev);
-  };
+  const emit = (ev) => { ev.n = job.events.length + 1; job.events.push(ev); for (const l of job.listeners) l(ev); };
   const addText = (t) => {
     const last = job.parts[job.parts.length - 1];
     if (last && last.t === 'text') last.v += t; else job.parts.push({ t: 'text', v: t });
@@ -148,17 +243,24 @@ function startJob(project, conv, text) {
   let token = '';
   try { token = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch {}
   const env = {
-    PATH: process.env.PATH, HOME: DATA, LANG: 'fr_FR.UTF-8', TZ: process.env.TZ || 'Europe/Brussels',
+    PATH: process.env.PATH, HOME: CLAUDE_HOME, LANG: 'fr_FR.UTF-8', TZ: process.env.TZ || 'Europe/Brussels',
     ANTHROPIC_BASE_URL: FCC_URL, ANTHROPIC_AUTH_TOKEN: token || 'freecc',
     DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', API_TIMEOUT_MS: '600000',
+    PORT: String(DEV_PORT), APERCU_PROJET: project, BASE_DOMAIN: BASE,
   };
-  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-    '--permission-mode', 'bypassPermissions', '--settings', SETTINGS, '--append-system-prompt', SYSTEM];
+  const content = await buildContent(project, text, attachments);
+  if (content.some(c => c.type === 'image')) conv.vision = true;
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+    '--permission-mode', 'bypassPermissions', '--settings', SETTINGS, '--append-system-prompt', systemPrompt(project)];
+  if (conv.vision && MODELE_IMAGES) args.push('--model', MODELE_IMAGES);
   if (conv.sessionId) args.push('--resume', conv.sessionId);
-  const proc = spawn(CLAUDE_BIN, args, { cwd: path.join(PROJETS, project), env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const opts = { cwd: path.join(PROJETS, project), env, stdio: ['pipe', 'pipe', 'pipe'] };
+  if (AS_ROOT) { opts.uid = CLAUDE_UID; opts.gid = SHARED_GID; }
+  const proc = spawn('/bin/sh', ['-c', 'umask 002; exec "$0" "$@"', CLAUDE_BIN, ...args], opts);
   job.proc = proc;
-  proc.stdin.end(text);
+  proc.stdin.on('error', () => {});
+  proc.stdin.end(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
   let buf = ''; let errTail = ''; let curMsg = null; const streamed = new Set(); let resultErr = null;
   proc.stdout.on('data', (chunk) => {
     buf += chunk.toString('utf8');
@@ -209,28 +311,96 @@ function startJob(project, conv, text) {
   return job;
 }
 
-// ---------- routes ----------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+// ---------- fichiers statiques ----------
+const MIME = { '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json', '.png': 'image/png',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
+  '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.pdf': 'application/pdf', '.mp3': 'audio/mpeg', '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg', '.mp4': 'video/mp4', '.webm': 'video/webm', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf',
+  '.wasm': 'application/wasm', '.xml': 'application/xml', '.csv': 'text/csv; charset=utf-8' };
 
-async function serveStatic(req, res, url) {
-  let p = url.pathname === '/' ? '/index.html' : url.pathname;
-  const f = insideDir(PUBLIC, decodeURIComponent(p).replace(/^\/+/, ''));
-  if (!f) { res.writeHead(404); return res.end(); }
-  try {
-    const data = await fsp.readFile(f);
-    const ext = path.extname(f);
-    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream',
-      'Cache-Control': ext === '.png' ? 'public, max-age=86400' : 'no-cache',
-      'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
-    res.end(data);
-  } catch {
-    // Les adresses inconnues renvoient l'appli (navigation dans la page).
-    if (!path.extname(p)) { const d = await fsp.readFile(path.join(PUBLIC, 'index.html')); res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' }); return res.end(d); }
-    res.writeHead(404); res.end();
-  }
+async function serveFile(res, f, { download = false, cache = 'no-cache' } = {}) {
+  const st = await fsp.stat(f);
+  const ext = path.extname(f).toLowerCase();
+  const h = { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Content-Length': st.size, 'Cache-Control': cache, 'X-Content-Type-Options': 'nosniff' };
+  if (download) h['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(f))}`;
+  res.writeHead(200, h);
+  fs.createReadStream(f).pipe(res);
 }
 
+async function serveStatic(req, res, url) {
+  const p = url.pathname === '/' ? '/index.html' : url.pathname;
+  const f = insideDir(PUBLIC, decodeURIComponent(p).replace(/^\/+/, ''));
+  if (f) {
+    try { if ((await fsp.stat(f)).isFile()) return await serveFile(res, f, { cache: f.endsWith('.png') ? 'public, max-age=86400' : 'no-cache' }); } catch {}
+  }
+  if (!path.extname(p)) return serveFile(res, path.join(PUBLIC, 'index.html'));
+  res.writeHead(404); res.end();
+}
+
+// ---------- aperçus (apercu.* et dev.*) ----------
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function page(res, code, titre, html) {
+  res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(`<!DOCTYPE html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${titre}</title>
+<body style="font:17px/1.7 system-ui,sans-serif;background:#16181d;color:#eceef2;padding:24px;max-width:600px;margin:auto"><h2>${titre}</h2><div>${html}</div></body></html>`);
+}
+
+async function apercuGate(req, res, url) {
+  if (url.pathname === '/__passe') {
+    const t = url.searchParams.get('t') || ''; const r = url.searchParams.get('r') || '/';
+    const [exp, sig] = t.split('.');
+    if (!exp || Number(exp) < Date.now() || !sig || !safeEq(sig, sign('passe', exp, hostName(req)))) {
+      page(res, 403, 'Lien expiré', 'Rouvre le lien depuis l\'appli Claude VPS.'); return false;
+    }
+    redirect(res, r.startsWith('/') && !r.startsWith('//') ? r : '/', { 'Set-Cookie': makeCookie() });
+    return false;
+  }
+  if (isAuthed(req)) return true;
+  redirect(res, `${APP_URL}/api/passe?r=${encodeURIComponent(`https://${hostName(req)}${url.pathname}${url.search}`)}`);
+  return false;
+}
+
+async function serveApercu(req, res, url) {
+  if (!(await apercuGate(req, res, url))) return;
+  const parts = url.pathname.split('/').filter(Boolean).map(s => { try { return decodeURIComponent(s); } catch { return s; } });
+  if (parts[0] !== 'p' || !parts[1]) {
+    const list = (await fsp.readdir(PROJETS, { withFileTypes: true })).filter(d => d.isDirectory() && !d.name.startsWith('.'));
+    return page(res, 200, 'Aperçus', list.map(d => `<a style="color:#f3b48a" href="/p/${encodeURIComponent(d.name)}/">${esc(d.name)}</a>`).join('<br>') || 'Aucun projet.');
+  }
+  const base = projectDir(parts[1]);
+  if (!base) return page(res, 404, 'Projet introuvable', esc(parts[1]));
+  const rel = parts.slice(2).join('/');
+  if (rel.split('/').includes('.git')) return page(res, 403, 'Refusé', '');
+  const real = await realInside(base, rel);
+  if (!real) return page(res, 404, 'Introuvable', esc(rel || '/'));
+  const st = await fsp.stat(real);
+  if (st.isDirectory()) {
+    if (!url.pathname.endsWith('/')) return redirect(res, url.pathname + '/' + url.search);
+    const idx = path.join(real, 'index.html');
+    if (fs.existsSync(idx)) return serveFile(res, idx);
+    const items = (await fsp.readdir(real, { withFileTypes: true })).filter(d => d.name !== '.git')
+      .map(d => `<a style="color:#f3b48a" href="${encodeURIComponent(d.name)}${d.isDirectory() ? '/' : ''}">${d.isDirectory() ? '📁' : '📄'} ${esc(d.name)}</a>`);
+    return page(res, 200, esc(parts[1] + (rel ? ' / ' + rel : '')), items.join('<br>') || 'Dossier vide.');
+  }
+  return serveFile(res, real);
+}
+
+function devProxy(req, res, url) {
+  const headers = { ...req.headers, host: `127.0.0.1:${DEV_PORT}` };
+  delete headers.cookie; // le cookie de l'appli reste chez nous
+  const up = http.request({ host: '127.0.0.1', port: DEV_PORT, method: req.method, path: url.pathname + url.search, headers }, (r) => {
+    res.writeHead(r.statusCode || 502, r.headers);
+    r.pipe(res);
+  });
+  up.on('error', () => {
+    if (!res.headersSent) page(res, 502, 'Aucun aperçu en cours', 'Aucune app ne tourne pour l\'instant. Demande à Claude de « lancer l\'aperçu », puis recharge cette page.');
+    else res.end();
+  });
+  req.pipe(up);
+}
+
+// ---------- API ----------
 async function api(req, res, url) {
   const p = url.pathname;
   if (p === '/api/login' && req.method === 'POST') {
@@ -240,22 +410,29 @@ async function api(req, res, url) {
     const h = crypto.createHash('sha256').update(String(body.password || '')).digest();
     await new Promise(r => setTimeout(r, 400));
     if (!crypto.timingSafeEqual(h, PW_HASH)) {
-      const n = (f && f.until > Date.now() - 3600e3 ? f.n : 0) + 1;
-      fails.set(ip, { n, until: n >= 5 ? Date.now() + 5 * 60e3 : 0 });
+      const n = (f && f.at > Date.now() - 3600e3 ? f.n : 0) + 1;
+      fails.set(ip, { n, at: Date.now(), until: n >= 5 ? Date.now() + 5 * 60e3 : 0 });
       return send(res, 401, { error: 'Mot de passe incorrect.' });
     }
     fails.delete(ip);
     return send(res, 200, { ok: true }, { 'Set-Cookie': makeCookie() });
   }
   if (p === '/api/logout' && req.method === 'POST') return send(res, 200, { ok: true }, { 'Set-Cookie': 'cs=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax' });
+  if (p === '/api/passe' && req.method === 'GET') {
+    const target = okRetour(url.searchParams.get('r') || '');
+    if (!target) return page(res, 400, 'Lien refusé', '');
+    if (!isAuthed(req)) return redirect(res, '/?retour=' + encodeURIComponent(target.href));
+    const exp = Date.now() + 60e3;
+    const t = `${exp}.${sign('passe', exp, target.hostname)}`;
+    return redirect(res, `https://${target.hostname}/__passe?t=${t}&r=${encodeURIComponent(target.pathname + target.search)}`);
+  }
   if (!isAuthed(req)) return send(res, 401, { error: 'Connexion nécessaire.' });
   if (req.method === 'POST') {
-    // Protection simple : les requêtes qui changent quelque chose doivent venir de l'appli elle-même.
     const origin = req.headers.origin;
     if (origin && new URL(origin).host !== req.headers.host) return send(res, 403, { error: 'Origine refusée.' });
   }
 
-  if (p === '/api/me') return send(res, 200, { ok: true });
+  if (p === '/api/me') return send(res, 200, { ok: true, apercu: APERCU_URL, dev: DEV_URL, github: !!GITHUB_TOKEN });
 
   if (p === '/api/projects' && req.method === 'GET') {
     const list = [];
@@ -263,19 +440,42 @@ async function api(req, res, url) {
       if (!d.isDirectory() || d.name.startsWith('.')) continue;
       let updated = 0;
       try { updated = (await fsp.stat(path.join(PROJETS, d.name))).mtimeMs; } catch {}
-      try { for (const c of await fsp.readdir(convDir(d.name))) { const s = await fsp.stat(path.join(convDir(d.name), c)); updated = Math.max(updated, s.mtimeMs); } } catch {}
-      list.push({ name: d.name, updated });
+      try { for (const c of await fsp.readdir(convDir(d.name))) updated = Math.max(updated, (await fsp.stat(path.join(convDir(d.name), c))).mtimeMs); } catch {}
+      list.push({ name: d.name, updated, git: fs.existsSync(path.join(PROJETS, d.name, '.git')) });
     }
     list.sort((a, b) => b.updated - a.updated);
     return send(res, 200, { projects: list });
   }
   if (p === '/api/projects' && req.method === 'POST') {
     const body = await readBody(req);
-    const name = cleanName(body.name);
+    const repo = String(body.repo || '').trim();
+    let name = cleanName(body.name);
+    let remote = null;
+    if (repo) {
+      const m = /^(?:https:\/\/github\.com\/)?(?:([\w.-]+)\/)?([\w.-]+?)(?:\.git)?\/?$/.exec(repo);
+      if (!m) return send(res, 400, { error: 'Dépôt GitHub invalide. Exemple : app-courses' });
+      remote = `https://github.com/${m[1] || GITHUB_OWNER}/${m[2]}.git`;
+      if (!name) name = cleanName(m[2]);
+    }
     if (!name) return send(res, 400, { error: 'Nom invalide : lettres, chiffres, espaces et tirets seulement (60 caractères au plus).' });
     const dir = path.join(PROJETS, name);
     if (fs.existsSync(dir)) return send(res, 409, { error: 'Ce projet existe déjà.' });
-    await fsp.mkdir(dir);
+    if (remote) {
+      let r = await run('git', ['clone', '--quiet', remote, dir], { cwd: PROJETS, env: gitAuthEnv(remote), timeout: 300000 });
+      if (r.code !== 0 && GITHUB_TOKEN) { // dépôt public : on réessaie sans la clé
+        await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+        r = await run('git', ['clone', '--quiet', remote, dir], { cwd: PROJETS, timeout: 300000 });
+      }
+      if (r.code !== 0) {
+        await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+        const why = /not found|could not read|Authentication/i.test(r.err) ? (GITHUB_TOKEN ? 'Dépôt introuvable, ou la clé GitHub n\'y a pas accès.' : 'Dépôt introuvable (s\'il est privé, il faut la clé GitHub).') : hideToken(r.err).slice(-300);
+        return send(res, 400, { error: 'Copie impossible. ' + why });
+      }
+      await run('sh', ['-c', 'chmod -R g+rwX "$0" && find "$0" -type d -exec chmod g+s {} +', dir]);
+    } else {
+      await fsp.mkdir(dir);
+      await shareOwner(dir, 0o2775);
+    }
     return send(res, 200, { name });
   }
   if (p === '/api/conversations' && req.method === 'GET') {
@@ -307,24 +507,41 @@ async function api(req, res, url) {
     await fsp.rm(path.join(convDir(body.project), body.id + '.json'), { force: true });
     return send(res, 200, { ok: true });
   }
+  if (p === '/api/upload' && req.method === 'POST') {
+    const base = projectDir(url.searchParams.get('project'));
+    if (!base) return send(res, 404, { error: 'Projet introuvable.' });
+    const data = await readRaw(req, 30 * 1024 * 1024);
+    if (!data.length) return send(res, 400, { error: 'Fichier vide.' });
+    const dir = path.join(base, RECUS);
+    if (!fs.existsSync(dir)) { await fsp.mkdir(dir); await shareOwner(dir, 0o2775); }
+    const d = new Date(); const pad = n => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    const name = `${stamp}-${crypto.randomBytes(2).toString('hex')}-${cleanFileName(url.searchParams.get('name'))}`;
+    const f = path.join(dir, name);
+    await fsp.writeFile(f, data, { flag: 'wx' });
+    await shareOwner(f, 0o664);
+    return send(res, 200, { path: `${RECUS}/${name}`, image: !!IMAGE_TYPES[path.extname(name).toLowerCase()], size: data.length });
+  }
   if (p === '/api/chat' && req.method === 'POST') {
     const body = await readBody(req);
     const project = cleanName(body.project);
     const text = String(body.message || '').trim();
+    const attachments = (Array.isArray(body.attachments) ? body.attachments : []).map(String).slice(0, 10);
     if (!project || !projectDir(project)) return send(res, 404, { error: 'Projet introuvable.' });
-    if (!text) return send(res, 400, { error: 'Message vide.' });
+    if (!text && !attachments.length) return send(res, 400, { error: 'Message vide.' });
     if (text.length > 50000) return send(res, 400, { error: 'Message trop long.' });
     let conv;
     if (body.id) {
       if (!validId(body.id) || !(conv = await loadConv(project, body.id))) return send(res, 404, { error: 'Discussion introuvable.' });
       const j = jobs.get(conv.id); if (j && !j.done) return send(res, 409, { error: 'Claude travaille encore. Attends la fin ou arrête-le.' });
     } else {
-      conv = { id: crypto.randomBytes(8).toString('hex'), title: text.replace(/\s+/g, ' ').slice(0, 60), created: Date.now(), sessionId: null, messages: [] };
+      conv = { id: crypto.randomBytes(8).toString('hex'), title: (text || 'Fichiers joints').replace(/\s+/g, ' ').slice(0, 60), created: Date.now(), sessionId: null, messages: [] };
     }
     if (runningCount() >= MAX_JOBS) return send(res, 429, { error: 'Claude travaille déjà sur d\'autres discussions. Réessaie dans un moment.' });
-    conv.messages.push({ role: 'user', text, at: Date.now() });
+    const msg = text || 'Regarde les fichiers joints.';
+    conv.messages.push({ role: 'user', text: msg, attachments, at: Date.now() });
     await saveConv(project, conv);
-    startJob(project, conv, text);
+    await startJob(project, conv, msg, attachments);
     return send(res, 200, { id: conv.id });
   }
   if (p === '/api/stop' && req.method === 'POST') {
@@ -334,8 +551,7 @@ async function api(req, res, url) {
     return send(res, 200, { ok: true });
   }
   if (p === '/api/stream' && req.method === 'GET') {
-    const id = url.searchParams.get('id');
-    const j = jobs.get(String(id || ''));
+    const j = jobs.get(String(url.searchParams.get('id') || ''));
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
     const write = ev => res.write(`id: ${ev.n || 0}\ndata: ${JSON.stringify(ev)}\n\n`);
     if (!j) { write({ type: 'done' }); return res.end(); }
@@ -351,11 +567,8 @@ async function api(req, res, url) {
   if (p === '/api/files' && req.method === 'GET') {
     const base = projectDir(url.searchParams.get('project'));
     if (!base) return send(res, 404, { error: 'Projet introuvable.' });
-    const target = insideDir(base, url.searchParams.get('path') || '');
-    if (!target) return send(res, 400, { error: 'Chemin refusé.' });
-    let real;
-    try { real = await fsp.realpath(target); } catch { return send(res, 404, { error: 'Introuvable.' }); }
-    if (real !== base && !real.startsWith(base + path.sep)) return send(res, 400, { error: 'Chemin refusé.' });
+    const real = await realInside(base, url.searchParams.get('path') || '');
+    if (!real) return send(res, 404, { error: 'Introuvable.' });
     const st = await fsp.stat(real);
     if (st.isDirectory()) {
       const entries = [];
@@ -367,10 +580,57 @@ async function api(req, res, url) {
       entries.sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name, 'fr'));
       return send(res, 200, { type: 'dir', entries });
     }
+    const ext = path.extname(real).toLowerCase();
+    if (IMAGE_TYPES[ext] || ext === '.svg') return send(res, 200, { type: 'file', size: st.size, image: true });
     if (st.size > 300000) return send(res, 200, { type: 'file', size: st.size, tooBig: true });
     const data = await fsp.readFile(real);
     if (data.includes(0)) return send(res, 200, { type: 'file', size: st.size, binary: true });
     return send(res, 200, { type: 'file', size: st.size, content: data.toString('utf8') });
+  }
+  if (p === '/api/raw' && req.method === 'GET') {
+    const project = url.searchParams.get('project');
+    const base = projectDir(project);
+    let rel = String(url.searchParams.get('path') || '');
+    if (base && rel.startsWith(base + '/')) rel = rel.slice(base.length + 1);
+    const real = base && await realInside(base, rel);
+    if (!real || !(await fsp.stat(real)).isFile()) { res.writeHead(404); return res.end(); }
+    return serveFile(res, real, { download: url.searchParams.get('dl') === '1', cache: 'private, max-age=60' });
+  }
+  if (p === '/api/git' && req.method === 'GET') {
+    const base = projectDir(url.searchParams.get('project'));
+    if (!base) return send(res, 404, { error: 'Projet introuvable.' });
+    if (!fs.existsSync(path.join(base, '.git'))) return send(res, 200, { repo: false, github: !!GITHUB_TOKEN });
+    const g = (...a) => run('git', a, { cwd: base });
+    const [branch, remote, status, last, ahead] = await Promise.all([
+      g('rev-parse', '--abbrev-ref', 'HEAD'), g('remote', 'get-url', 'origin'), g('status', '--porcelain'),
+      g('log', '-1', '--format=%s (%cr)'), g('rev-list', '--count', '@{u}..HEAD')]);
+    const changes = status.out ? status.out.split('\n').map(l => ({ code: l.slice(0, 2).trim(), file: l.slice(3) })) : [];
+    return send(res, 200, { repo: true, github: !!GITHUB_TOKEN, branch: branch.out, remote: hideToken(remote.out), changes,
+      ahead: ahead.code === 0 ? Number(ahead.out) : null, last: last.out });
+  }
+  if (p === '/api/git/publish' && req.method === 'POST') {
+    const body = await readBody(req);
+    const base = projectDir(body.project);
+    if (!base || !fs.existsSync(path.join(base, '.git'))) return send(res, 404, { error: 'Ce projet n\'est pas relié à GitHub.' });
+    if ([...jobs.values()].some(x => !x.done && x.project === cleanName(body.project))) return send(res, 409, { error: 'Claude travaille encore dans ce projet. Attends la fin.' });
+    const g = (a, env) => run('git', a, { cwd: base, env, timeout: 300000 });
+    const remote = (await g(['remote', 'get-url', 'origin'])).out;
+    if ((await g(['status', '--porcelain'])).out) {
+      await g(['add', '-A']);
+      const msg = String(body.message || '').trim().slice(0, 200) || 'Mise à jour depuis Claude VPS';
+      const c = await g(['commit', '-q', '-m', msg]);
+      if (c.code !== 0) return send(res, 500, { error: 'Enregistrement impossible : ' + (c.err || c.out).slice(-300) });
+    }
+    const branch = (await g(['rev-parse', '--abbrev-ref', 'HEAD'])).out || 'main';
+    const push = await g(['push', '-u', 'origin', 'HEAD:' + branch], gitAuthEnv(remote));
+    if (push.code !== 0) {
+      const e = hideToken(push.err);
+      let why = e.slice(-400);
+      if (/Authentication|could not read Username|403|denied/i.test(e)) why = GITHUB_TOKEN ? 'la clé GitHub n\'a pas le droit d\'écrire dans ce dépôt.' : 'il manque la clé GitHub (GITHUB_TOKEN dans Coolify).';
+      else if (/rejected|fetch first|non-fast-forward/i.test(e)) why = 'GitHub a des changements plus récents. Demande à Claude de récupérer la dernière version (git pull), puis réessaie.';
+      return send(res, 500, { error: 'Mise en ligne impossible : ' + why });
+    }
+    return send(res, 200, { ok: true, branch });
   }
   send(res, 404, { error: 'Inconnu.' });
 }
@@ -378,12 +638,31 @@ async function api(req, res, url) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   try {
+    const kind = hostKind(req);
+    if (kind === 'apercu') return await serveApercu(req, res, url);
+    if (kind === 'dev') { if (await apercuGate(req, res, url)) devProxy(req, res, url); return; }
     if (url.pathname.startsWith('/api/')) await api(req, res, url);
     else await serveStatic(req, res, url);
   } catch (e) {
     console.error('[mobile]', e.message);
-    if (!res.headersSent) send(res, 500, { error: 'Erreur du serveur.' }); else res.end();
+    if (!res.headersSent) send(res, 500, { error: e.message === 'Fichier trop gros.' ? e.message : 'Erreur du serveur.' }); else res.end();
   }
+});
+// WebSocket de l'aperçu (rechargement automatique de Vite, etc.)
+server.on('upgrade', (req, socket, head) => {
+  if (hostKind(req) !== 'dev' || !isAuthed(req)) { socket.destroy(); return; }
+  const up = net.connect(DEV_PORT, '127.0.0.1', () => {
+    const lines = [`${req.method} ${req.url} HTTP/1.1`];
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      const k = req.rawHeaders[i];
+      if (/^cookie$/i.test(k)) continue;
+      lines.push(`${k}: ${/^host$/i.test(k) ? '127.0.0.1:' + DEV_PORT : req.rawHeaders[i + 1]}`);
+    }
+    up.write(lines.join('\r\n') + '\r\n\r\n');
+    if (head && head.length) up.write(head);
+    up.pipe(socket); socket.pipe(up);
+  });
+  up.on('error', () => socket.destroy()); socket.on('error', () => up.destroy());
 });
 server.listen(PORT, () => console.log(`[mobile] prêt sur le port ${PORT}`));
 process.on('SIGTERM', () => { for (const j of jobs.values()) if (!j.done && j.proc) j.proc.kill('SIGTERM'); server.close(); setTimeout(() => process.exit(0), 3000); });
