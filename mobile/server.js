@@ -175,6 +175,7 @@ function systemPrompt(project) {
     `Pour lui faire tester une page web statique du projet (HTML, CSS, JS), donne-lui ce lien : ${APERCU_URL}/p/${p}/ suivi du chemin du fichier (par exemple ${APERCU_URL}/p/${p}/index.html). Ce lien marche sur son téléphone, protégé par son mot de passe.`,
     `Pour une app qui a besoin d'un serveur (npm run dev, node, python...), lance-la avec la commande : apercu-lancer "ta commande" (elle doit écouter sur le port ${DEV_PORT}, adresse 0.0.0.0 ; la variable PORT vaut déjà ${DEV_PORT}). Puis donne-lui le lien ${DEV_URL}/ . Un seul aperçu serveur à la fois ; apercu-arreter l'arrête. Ces liens marchent déjà : ne lui parle pas de ports ni de sécurité.`,
     `Pour vérifier toi-même le résultat, prends une capture au format téléphone : capture <adresse> [fichier.png]. Adresses locales : http://127.0.0.1:${DEV_PORT}/ pour l'aperçu serveur, ou file://${PROJETS}/${project}/chemin.html pour une page. Puis regarde l'image avec Read et montre-la-lui avec ![capture](chemin).`,
+    "N'utilise JAMAIS de tunnel ni de service externe pour partager un lien (cloudflared, trycloudflare, ngrok, localtunnel, serveo, pinggy...) : ils sont interdits et inutiles. Les seuls liens à donner sont ceux d'aperçu ci-dessus.",
     "Mise en ligne : ne fais jamais git push toi-même. Quand c'est prêt, dis-lui d'appuyer sur « Mettre en ligne » dans l'onglet « En ligne » du projet : l'appli enverra les changements sur GitHub après son accord.",
     "Ne mets jamais de mot de passe, de clé API ni de jeton dans un fichier ou une réponse.",
     "Avant de supprimer des fichiers ou de faire un gros changement, explique ce que tu vas faire et attends son accord dans le message suivant.",
@@ -182,7 +183,8 @@ function systemPrompt(project) {
   ].join('\n');
 }
 const SETTINGS = JSON.stringify({
-  permissions: { deny: ['Bash(git push:*)', 'Bash(sudo:*)', 'Bash(rm -rf /:*)', 'Bash(rm -rf ~:*)'] },
+  permissions: { deny: ['Bash(git push:*)', 'Bash(sudo:*)', 'Bash(rm -rf /:*)', 'Bash(rm -rf ~:*)',
+    'Bash(cloudflared:*)', 'Bash(ngrok:*)', 'Bash(npx localtunnel:*)', 'Bash(lt:*)', 'Bash(npx cloudflared:*)', 'Bash(ssh:*)'] },
 });
 const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 
@@ -231,8 +233,27 @@ async function buildContent(project, text, attachments) {
   return content;
 }
 
+// Free Claude Code ne sait pas toujours rejouer une discussion quand le modèle a changé
+// en cours de route (par exemple Gemini puis NVIDIA). Dans ce cas, on repart d'une session neuve
+// en redonnant le fil de la discussion sous forme de texte.
+const REPLAY_ERROR = /cannot be replayed|start a fresh (turn|conversation)|cannot continue through a different protocol/i;
+
+function transcript(conv, max = 14000) {
+  const lines = [];
+  for (const m of conv.messages.slice(0, -1)) {
+    if (m.role === 'user') lines.push('Lui : ' + m.text + (m.attachments && m.attachments.length ? ` (fichiers joints : ${m.attachments.join(', ')})` : ''));
+    else {
+      const t = (m.parts || []).map(p => p.t === 'text' ? p.v : `[${p.v}]`).join('\n').trim();
+      if (t && !REPLAY_ERROR.test(t)) lines.push('Toi : ' + t);
+    }
+  }
+  let s = lines.join('\n\n');
+  if (s.length > max) s = '…' + s.slice(-max);
+  return s;
+}
+
 async function startJob(project, conv, text, attachments) {
-  const job = { id: conv.id, project, events: [], listeners: new Set(), done: false, parts: [], proc: null };
+  const job = { id: conv.id, project, events: [], listeners: new Set(), done: false, parts: [], proc: null, retried: false };
   jobs.set(conv.id, job);
   const emit = (ev) => { ev.n = job.events.length + 1; job.events.push(ev); for (const l of job.listeners) l(ev); };
   const addText = (t) => {
@@ -240,74 +261,97 @@ async function startJob(project, conv, text, attachments) {
     if (last && last.t === 'text') last.v += t; else job.parts.push({ t: 'text', v: t });
     emit({ type: 'text', text: t });
   };
-  let token = '';
-  try { token = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch {}
-  const env = {
-    PATH: process.env.PATH, HOME: CLAUDE_HOME, LANG: 'fr_FR.UTF-8', TZ: process.env.TZ || 'Europe/Brussels',
-    ANTHROPIC_BASE_URL: FCC_URL, ANTHROPIC_AUTH_TOKEN: token || 'freecc',
-    DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', API_TIMEOUT_MS: '600000',
-    PORT: String(DEV_PORT), APERCU_PROJET: project, BASE_DOMAIN: BASE,
-  };
   const content = await buildContent(project, text, attachments);
   if (content.some(c => c.type === 'image')) conv.vision = true;
-  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-    '--permission-mode', 'bypassPermissions', '--settings', SETTINGS, '--append-system-prompt', systemPrompt(project)];
-  if (conv.vision && MODELE_IMAGES) args.push('--model', MODELE_IMAGES);
-  if (conv.sessionId) args.push('--resume', conv.sessionId);
-  const opts = { cwd: path.join(PROJETS, project), env, stdio: ['pipe', 'pipe', 'pipe'] };
-  if (AS_ROOT) { opts.uid = CLAUDE_UID; opts.gid = SHARED_GID; }
-  const proc = spawn('/bin/sh', ['-c', 'umask 002; exec "$0" "$@"', CLAUDE_BIN, ...args], opts);
-  job.proc = proc;
-  proc.stdin.on('error', () => {});
-  proc.stdin.end(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
-  let buf = ''; let errTail = ''; let curMsg = null; const streamed = new Set(); let resultErr = null;
-  proc.stdout.on('data', (chunk) => {
-    buf += chunk.toString('utf8');
-    let i;
-    while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-      if (!line) continue;
-      let m; try { m = JSON.parse(line); } catch { continue; }
-      if (m.session_id && !conv.sessionId) conv.sessionId = m.session_id;
-      if (m.type === 'stream_event' && m.event) {
-        const e = m.event;
-        if (e.type === 'message_start') curMsg = (e.message && e.message.id) || 'cur';
-        if (e.type === 'content_block_delta' && e.delta && e.delta.type === 'text_delta' && e.delta.text) {
-          if (curMsg) streamed.add(curMsg); addText(e.delta.text);
-        }
-      } else if (m.type === 'assistant' && m.message && Array.isArray(m.message.content)) {
-        for (const b of m.message.content) {
-          if (b.type === 'text' && b.text && !streamed.has(m.message.id) && !streamed.has('cur')) addText(b.text);
-          if (b.type === 'tool_use') {
-            const s = toolSummary(b.name, b.input);
-            job.parts.push({ t: 'tool', v: s });
-            emit({ type: 'tool', text: s });
+
+  const launch = (userContent) => {
+    let token = '';
+    try { token = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch {}
+    const env = {
+      PATH: process.env.PATH, HOME: CLAUDE_HOME, LANG: 'fr_FR.UTF-8', TZ: process.env.TZ || 'Europe/Brussels',
+      ANTHROPIC_BASE_URL: FCC_URL, ANTHROPIC_AUTH_TOKEN: token || 'freecc',
+      DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', API_TIMEOUT_MS: '600000', CLAUDE_CODE_MAX_RETRIES: '4',
+      PORT: String(DEV_PORT), APERCU_PROJET: project, BASE_DOMAIN: BASE,
+    };
+    const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+      '--permission-mode', 'bypassPermissions', '--settings', SETTINGS, '--append-system-prompt', systemPrompt(project)];
+    if (conv.vision && MODELE_IMAGES) args.push('--model', MODELE_IMAGES);
+    if (conv.sessionId) args.push('--resume', conv.sessionId);
+    const opts = { cwd: path.join(PROJETS, project), env, stdio: ['pipe', 'pipe', 'pipe'] };
+    if (AS_ROOT) { opts.uid = CLAUDE_UID; opts.gid = SHARED_GID; }
+    const proc = spawn('/bin/sh', ['-c', 'umask 002; exec "$0" "$@"', CLAUDE_BIN, ...args], opts);
+    job.proc = proc;
+    proc.stdin.on('error', () => {});
+    proc.stdin.end(JSON.stringify({ type: 'user', message: { role: 'user', content: userContent } }) + '\n');
+    let buf = ''; let errTail = ''; let curMsg = null; const streamed = new Set(); let resultErr = null; let newSession = null;
+    proc.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line) continue;
+        let m; try { m = JSON.parse(line); } catch { continue; }
+        if (m.session_id) newSession = m.session_id;
+        if (m.type === 'system' && m.subtype === 'api_retry') {
+          emit({ type: 'status', text: `Le serveur d'IA ne répond pas bien, nouvel essai (${m.attempt}/${m.max_retries})…` });
+        } else if (m.type === 'stream_event' && m.event) {
+          const e = m.event;
+          if (e.type === 'message_start') curMsg = (e.message && e.message.id) || 'cur';
+          if (e.type === 'content_block_delta' && e.delta && e.delta.type === 'text_delta' && e.delta.text) {
+            if (curMsg) streamed.add(curMsg); addText(e.delta.text);
           }
+        } else if (m.type === 'assistant' && m.message && Array.isArray(m.message.content)) {
+          for (const b of m.message.content) {
+            if (b.type === 'text' && b.text && !streamed.has(m.message.id) && !streamed.has('cur')) addText(b.text);
+            if (b.type === 'tool_use') {
+              const s = toolSummary(b.name, b.input);
+              job.parts.push({ t: 'tool', v: s });
+              emit({ type: 'tool', text: s });
+            }
+          }
+        } else if (m.type === 'result') {
+          if (m.is_error || (m.subtype && m.subtype !== 'success')) resultErr = String(m.result || m.subtype || 'erreur');
+          if (!job.parts.some(p => p.t === 'text') && m.result && !resultErr) addText(String(m.result));
         }
-      } else if (m.type === 'result') {
-        if (m.session_id) conv.sessionId = m.session_id;
-        if (m.is_error || (m.subtype && m.subtype !== 'success')) resultErr = String(m.result || m.subtype || 'erreur');
-        if (!job.parts.some(p => p.t === 'text') && m.result && !resultErr) addText(String(m.result));
       }
-    }
-  });
-  proc.stderr.on('data', c => { errTail = (errTail + c.toString('utf8')).slice(-2000); });
-  const finish = async (code) => {
-    if (job.done) return;
-    job.done = true;
-    let error = null;
-    if (job.stopped) error = 'Arrêté.';
-    else if (resultErr) error = resultErr;
-    else if (code !== 0 && !job.parts.length) error = 'Claude n\'a pas pu répondre. ' + errTail.split('\n').filter(Boolean).slice(-2).join(' ');
-    conv.messages.push({ role: 'assistant', parts: job.parts, error, at: Date.now() });
-    try { await saveConv(project, conv); } catch (e) { console.error('[mobile] sauvegarde', e.message); }
-    if (error) emit({ type: 'error', text: error });
-    emit({ type: 'done' });
-    setTimeout(() => { if (jobs.get(conv.id) === job) jobs.delete(conv.id); }, 60000);
+    });
+    proc.stderr.on('data', c => { errTail = (errTail + c.toString('utf8')).slice(-2000); });
+    let closed = false;
+    const finish = async (code) => {
+      if (closed || job.done) return;
+      closed = true;
+      const allText = job.parts.filter(p => p.t === 'text').map(p => p.v).join('\n');
+      const replayFail = REPLAY_ERROR.test(resultErr || '') || REPLAY_ERROR.test(allText) || REPLAY_ERROR.test(errTail);
+      if (replayFail && !job.retried && !job.stopped) {
+        // Nouvelle session, avec le fil de la discussion redonné en texte.
+        job.retried = true;
+        conv.sessionId = null;
+        job.parts = [];
+        emit({ type: 'reset' });
+        const fil = transcript(conv);
+        const intro = fil ? `Voici notre discussion jusqu'ici (reprise après un changement de modèle) :\n\n${fil}\n\n---\nSon nouveau message :\n` : '';
+        const c2 = userContent.map(c => c.type === 'text' ? { type: 'text', text: intro + c.text } : c);
+        launch(c2);
+        return;
+      }
+      job.done = true;
+      if (newSession) conv.sessionId = newSession;
+      let error = null;
+      if (job.stopped) error = 'Arrêté.';
+      else if (resultErr) error = REPLAY_ERROR.test(resultErr) ? 'Le modèle a changé en cours de route et la discussion n\'a pas pu reprendre. Commence une nouvelle discussion.' : resultErr;
+      else if (code !== 0 && !job.parts.length) error = 'Claude n\'a pas pu répondre. ' + errTail.split('\n').filter(Boolean).slice(-2).join(' ');
+      if (error && REPLAY_ERROR.test(allText)) job.parts = job.parts.filter(p => !(p.t === 'text' && REPLAY_ERROR.test(p.v)));
+      conv.messages.push({ role: 'assistant', parts: job.parts, error, at: Date.now() });
+      try { await saveConv(project, conv); } catch (e) { console.error('[mobile] sauvegarde', e.message); }
+      if (error) emit({ type: 'error', text: error });
+      emit({ type: 'done' });
+      setTimeout(() => { if (jobs.get(conv.id) === job) jobs.delete(conv.id); }, 60000);
+    };
+    proc.on('close', finish);
+    proc.on('error', (e) => { errTail += e.message; finish(1); });
   };
-  proc.on('close', finish);
-  proc.on('error', (e) => { errTail += e.message; finish(1); });
+  launch(content);
   return job;
 }
 

@@ -366,7 +366,9 @@ async function vueChat(projet, id) {
     let txt = null, brut = '', tout = '';
     return {
       get texteComplet() { return tout; },
-      texte(t) { if (!txt) { txt = h('div', { class: 'texte' }); brut = ''; corps.append(txt); } brut += t; tout += t; txt.innerHTML = markdown(brut, projet); },
+      statut(t) { let st = $('.statut', corps); if (!st) { st = h('div', { class: 'statut' }); corps.append(st); } st.textContent = t; },
+      vider() { corps.replaceChildren(); pied.replaceChildren(); txt = null; brut = ''; tout = ''; },
+      texte(t) { const st = $('.statut', corps); if (st) st.remove(); if (!txt) { txt = h('div', { class: 'texte' }); brut = ''; corps.append(txt); } brut += t; tout += t; txt.innerHTML = markdown(brut, projet); },
       outil(t) { txt = null; tout += '\n'; corps.append(h('div', {}, h('span', { class: 'outil' }, '⚙︎ ' + t))); },
       erreur(t) { corps.append(h('div', { class: 'err' }, t)); },
       attente(on) { const p = $('.points', corps); if (on && !p) corps.append(h('div', { class: 'points' }, h('span'), h('span'), h('span'))); if (!on && p) p.remove(); },
@@ -400,6 +402,8 @@ async function vueChat(projet, id) {
       if (ev.type === 'text') { bulle.attente(false); bulle.texte(ev.text); bulle.attente(true); }
       else if (ev.type === 'tool') { bulle.attente(false); bulle.outil(ev.text); bulle.attente(true); }
       else if (ev.type === 'error') { bulle.attente(false); bulle.erreur(ev.text); }
+      else if (ev.type === 'reset') { bulle.vider(); bulle.statut('Je reprends la discussion…'); bulle.attente(true); }
+      else if (ev.type === 'status') { bulle.statut(ev.text); }
       else if (ev.type === 'done') {
         bulle.attente(false); source.close(); source = null; etat(false);
         const b = bulle.finir();
