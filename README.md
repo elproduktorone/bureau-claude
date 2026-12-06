@@ -30,6 +30,10 @@ le relais qui envoie Claude vers d'autres fournisseurs (NVIDIA, Gemini, Kilo, LL
   discussions gardées (volume `mobile-data`), fichiers.
 - Photos et fichiers (📎) : rangés dans `fichiers-recus/` du projet. Une discussion avec photo passe par
   le modèle `MODELE_IMAGES` (par défaut Gemini), qui sait lire les images.
+- Si un fournisseur est à sa limite (erreur 429), l'appli passe tout seule au suivant de la liste
+  `MODELES_SECOURS` (dans Coolify, « fournisseur/modèle » séparés par des virgules) et reprend la discussion.
+  Elle retient les limites jusqu'à leur heure de fin. Si tout est plein, elle dit à quelle heure ça revient.
+  Pour ajouter un fournisseur : sa clé dans Free Claude Code, puis son « fournisseur/modèle » dans `MODELES_SECOURS`.
 - Aperçus protégés par le mot de passe : `apercu.<domaine>/p/<projet>/...` (pages du projet) et
   `dev.<domaine>` (app lancée par Claude avec `apercu-lancer "commande"`, port 3000).
 - Claude peut prendre des captures au format téléphone (`capture <adresse>`, Chromium) et les montrer.

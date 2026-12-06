@@ -54,6 +54,9 @@ services:
       - BASE_DOMAIN=${BASE_DOMAIN:-62-77-157-118.sslip.io}
       # Modèle utilisé quand une discussion contient une photo (il doit savoir lire les images)
       - MODELE_IMAGES=${MODELE_IMAGES:-gemini/models/gemini-4-hydrogen}
+      # Chaîne de secours si un fournisseur est à sa limite (429), dans l'ordre, séparée par des virgules.
+      # Pour ajouter un fournisseur : mets sa clé dans Free Claude Code, puis ajoute « fournisseur/modèle » ici.
+      - MODELES_SECOURS=${MODELES_SECOURS:-nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b,gemini/models/gemini-4-hydrogen,kilo/kilo-auto/free,llm7/default,open_router/openrouter/free}
     volumes:
       - mobile-data:/data
       - projets:/projets
