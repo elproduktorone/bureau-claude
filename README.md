@@ -24,16 +24,25 @@ le relais qui envoie Claude vers d'autres fournisseurs (NVIDIA, Gemini, Kilo, LL
 - Ne pas utiliser « Integrations > Connect » dans Free Claude Code : le lien est déjà fait.
 
 ## Claude VPS : l'appli du téléphone (service `mobile`)
-- Une petite appli (dossier `mobile/`) à installer sur l'écran d'accueil du téléphone.
-  Elle pilote **Claude Code** sur le VPS, branché sur Free Claude Code (`fcc:8082`, même jeton que le bureau).
-- Un projet = un dossier dans le volume `projets`. Ces dossiers apparaissent aussi dans le bureau,
-  dans `Projets`. Les discussions sont gardées dans le volume `mobile-data`.
-- Mot de passe : le même que le bureau (`PASSWORD`). Le téléphone s'en souvient 90 jours.
-  Changer `PASSWORD` dans Coolify déconnecte tous les téléphones. 5 erreurs = blocage 5 minutes.
-- Garde-fous : Claude ne voit pas les clés API (elles restent dans le conteneur `fcc`), ne voit que
-  les dossiers des projets, et `git push` / `sudo` lui sont refusés (la mise en ligne viendra plus tard).
-- Mémoire limitée à 768 Mo. Au plus 2 discussions travaillent en même temps.
-- Domaine du service `mobile` dans Coolify : `https://claude.62-77-157-118.sslip.io:8080`
+- Une appli (dossier `mobile/`) à installer sur l'écran d'accueil du téléphone. Elle pilote **Claude Code**
+  sur le VPS, branché sur Free Claude Code (`fcc:8082`, même jeton que le bureau).
+- Projets (un dossier chacun, dans le volume `projets`, visible aussi dans le bureau dans `Projets`),
+  discussions gardées (volume `mobile-data`), fichiers.
+- Photos et fichiers (📎) : rangés dans `fichiers-recus/` du projet. Une discussion avec photo passe par
+  le modèle `MODELE_IMAGES` (par défaut Gemini), qui sait lire les images.
+- Aperçus protégés par le mot de passe : `apercu.<domaine>/p/<projet>/...` (pages du projet) et
+  `dev.<domaine>` (app lancée par Claude avec `apercu-lancer "commande"`, port 3000).
+- Claude peut prendre des captures au format téléphone (`capture <adresse>`, Chromium) et les montrer.
+- Voix : dictée (🎤) et lecture des réponses (🔊), avec la voix du téléphone.
+- « Mettre en ligne » (onglet En ligne) : l'appli fait le commit et l'envoi sur GitHub après confirmation.
+  Il faut `GITHUB_TOKEN` dans Coolify (clé GitHub « fine-grained », droits Contents en écriture sur ses dépôts).
+  Pour un projet relié à GitHub, le créer en copiant le dépôt (champ « copier un dépôt GitHub »).
+- Mot de passe : le même que le bureau (`PASSWORD`), gardé 90 jours sur le téléphone. 5 erreurs = blocage 5 minutes.
+- Garde-fous : le serveur garde les secrets ; Claude tourne sous un autre utilisateur (1001) et ne voit
+  ni le mot de passe, ni la clé GitHub, ni les clés API. `git push` et `sudo` lui sont refusés.
+- Mémoire limitée à 1 Go (Claude, aperçu et captures compris). Au plus 2 discussions en même temps.
+- Domaines du service `mobile` dans Coolify (séparés par des virgules) :
+  `https://claude.62-77-157-118.sslip.io:8080,https://apercu.62-77-157-118.sslip.io:8080,https://dev.62-77-157-118.sslip.io:8080`
 - Mettre à jour Claude Code : changer `CLAUDE_CODE_VERSION` dans `mobile/Dockerfile`, puis Redeploy.
 
 ## Installation sur Coolify

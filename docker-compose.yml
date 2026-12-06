@@ -39,8 +39,10 @@ services:
     mem_limit: 512m
     restart: unless-stopped
 
-  # Claude VPS : l'appli du téléphone (projets, discussions, fichiers).
-  # Même mot de passe que le bureau (PASSWORD). Domaine à donner dans Coolify, port 8080.
+  # Claude VPS : l'appli du téléphone (projets, discussions, fichiers, aperçus, mise en ligne).
+  # Même mot de passe que le bureau (PASSWORD). Domaines à donner dans Coolify (port 8080) :
+  # claude.<domaine> (l'appli), apercu.<domaine> (pages des projets), dev.<domaine> (app lancée par Claude).
+  # GITHUB_TOKEN (facultatif) : clé GitHub limitée à ses dépôts, tapée dans Coolify, pour « Mettre en ligne ».
   mobile:
     build: ./mobile
     expose:
@@ -48,13 +50,18 @@ services:
     environment:
       - TZ=Europe/Brussels
       - MOBILE_PASSWORD=${PASSWORD:?Mot de passe obligatoire}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - BASE_DOMAIN=${BASE_DOMAIN:-62-77-157-118.sslip.io}
+      # Modèle utilisé quand une discussion contient une photo (il doit savoir lire les images)
+      - MODELE_IMAGES=${MODELE_IMAGES:-gemini/models/gemini-4-hydrogen}
     volumes:
       - mobile-data:/data
       - projets:/projets
       - fcc-lien:/fcc-lien:ro
     depends_on:
       - fcc
-    mem_limit: 768m
+    shm_size: "256mb"
+    mem_limit: 1g
     restart: unless-stopped
 
 volumes:

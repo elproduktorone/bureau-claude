@@ -6,17 +6,21 @@ FROM node:22-bookworm-slim
 ARG CLAUDE_CODE_VERSION=2.1.337
 
 RUN apt-get update && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git python3 ripgrep procps tzdata curl && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates git python3 ripgrep procps tzdata curl \
+      chromium fonts-dejavu-core fonts-noto-color-emoji && \
     npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && \
     npm cache clean --force && \
-    claude --version && command -v setpriv && \
+    claude --version && command -v setpriv && command -v chromium && \
+    useradd -u 1001 -g 1000 -M -d /data/claude -s /bin/bash claude && \
     mkdir -p /data /projets && \
     rm -rf /var/lib/apt/lists/* /tmp/*
 
 WORKDIR /app
 COPY server.js entrypoint.sh ./
 COPY public ./public
-RUN chmod +x /app/entrypoint.sh
+COPY bin/ /usr/local/bin/
+RUN chmod +x /app/entrypoint.sh /usr/local/bin/apercu-lancer /usr/local/bin/apercu-arreter /usr/local/bin/capture
 
 ENV NODE_ENV=production PORT=8080 TZ=Europe/Brussels
 EXPOSE 8080

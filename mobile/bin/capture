@@ -1,0 +1,18 @@
+#!/bin/sh
+# Capture d'écran au format téléphone : capture <adresse> [fichier.png]
+# Exemples : capture http://127.0.0.1:3000/   |   capture file:///projets/MonProjet/index.html
+[ -z "$1" ] && { echo "Utilisation : capture <adresse> [fichier.png]"; exit 1; }
+URL="$1"
+OUT="${2:-captures/capture-$(date +%Y%m%d-%H%M%S).png}"
+mkdir -p "$(dirname "$OUT")"
+PROFIL=$(mktemp -d /tmp/chromium-XXXXXX)
+timeout 60 chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --hide-scrollbars \
+  --user-data-dir="$PROFIL" --window-size="${CAPTURE_TAILLE:-412,915}" --force-device-scale-factor=1 \
+  --virtual-time-budget=4000 --screenshot="$OUT" "$URL" >/dev/null 2>&1
+rm -rf "$PROFIL"
+if [ -s "$OUT" ]; then
+  echo "Capture enregistrée : $OUT"
+  echo "Pour la regarder : outil Read sur ce fichier. Pour la montrer : ![capture]($OUT)"
+else
+  echo "La capture a échoué (adresse injoignable ?)"; exit 1
+fi
