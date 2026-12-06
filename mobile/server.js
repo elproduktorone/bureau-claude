@@ -28,6 +28,9 @@ const APERCU_URL = `https://apercu.${BASE}`;
 const DEV_URL = `https://dev.${BASE}`;
 const DEV_PORT = Number(process.env.DEV_PORT || 3000);
 const MODELE_IMAGES = process.env.MODELE_IMAGES || '';
+// Chaîne de secours : quand un fournisseur est à sa limite (erreur 429), l'appli passe au suivant.
+// Liste « fournisseur/modèle » séparée par des virgules, modifiable dans Coolify (MODELES_SECOURS).
+const MODELES_SECOURS = String(process.env.MODELES_SECOURS || '').split(/[,\n]+/).map(s => s.trim()).filter(Boolean);
 const GITHUB_OWNER = process.env.GITHUB_OWNER || 'elproduktorone';
 const CLAUDE_UID = Number(process.env.CLAUDE_UID ?? 1001);
 const SHARED_UID = Number(process.env.SHARED_UID ?? 1000);
@@ -244,6 +247,43 @@ function sansTunnel(t, project) { return String(t).replace(TUNNEL_URL, m => `${A
 // Erreur de l'API (fcc) : on retente une fois avec une session neuve.
 const API_ERROR = /API Error|server-side issue|inference gateway|\b5\d\d\b|overloaded|fcc:8082/i;
 
+// ---------- limites des fournisseurs (429) ----------
+const RATE_ERROR = /\b429\b|rate.?limit|quota|RESOURCE_EXHAUSTED|too many requests|free-models-per-day/i;
+const limites = new Map(); // « fournisseur/modèle » -> heure (ms) où la limite est levée
+const NOMS_FOURNISSEURS = { openrouter: 'open_router', open_router: 'open_router', nvidia: 'nvidia_nim', nvidia_nim: 'nvidia_nim', nim: 'nvidia_nim',
+  gemini: 'gemini', google: 'gemini', groq: 'groq', kilo: 'kilo', llm7: 'llm7', mistral: 'mistral', cerebras: 'cerebras', deepseek: 'deepseek' };
+function fournisseurDe(modele) { return String(modele || '').split('/')[0].toLowerCase(); }
+const JOLIS_NOMS = { nvidia_nim: 'NVIDIA', gemini: 'Gemini', kilo: 'Kilo', llm7: 'LLM7', open_router: 'OpenRouter', groq: 'Groq', mistral: 'Mistral', cerebras: 'Cerebras', deepseek: 'DeepSeek' };
+function nomCourt(modele) {
+  if (!modele) return 'le modèle principal';
+  const f = fournisseurDe(modele);
+  return JOLIS_NOMS[f] || f.charAt(0).toUpperCase() + f.slice(1);
+}
+const majuscule = t => t.charAt(0).toUpperCase() + t.slice(1);
+function finLimite(err) {
+  const now = Date.now();
+  let m = /X-RateLimit-Reset"?\s*[:=]\s*"?(\d{10,13})/i.exec(err);
+  if (m) { let t = Number(m[1]); if (t < 1e12) t *= 1000; if (t > now) return t; }
+  m = /retry[_ -]?(?:after|delay)"?\s*[:=]\s*"?(\d+(?:\.\d+)?)s?/i.exec(err);
+  if (m) return now + Math.ceil(Number(m[1])) * 1000;
+  m = /try again in (?:(\d+)h)?(?:(\d+)m)?(\d+(?:\.\d+)?)s/i.exec(err);
+  if (m) return now + ((Number(m[1] || 0) * 3600) + (Number(m[2] || 0) * 60) + Math.ceil(Number(m[3]))) * 1000;
+  if (/per-day|per day|daily|quotidien/i.test(err)) { const d = new Date(now); d.setUTCHours(24, 0, 0, 0); return d.getTime(); }
+  return now + 60 * 1000;
+}
+function noterLimite(err, modele) {
+  const fin = finLimite(err);
+  const m = /Upstream provider\s+([A-Za-z0-9_-]+)/i.exec(err);
+  const four = m ? (NOMS_FOURNISSEURS[m[1].toLowerCase()] || m[1].toLowerCase()) : (modele ? fournisseurDe(modele) : null);
+  const touches = new Set();
+  if (modele) touches.add(modele);
+  if (four) for (const x of [...MODELES_SECOURS, MODELE_IMAGES]) if (x && fournisseurDe(x) === four) touches.add(x);
+  for (const x of touches) limites.set(x, Math.max(limites.get(x) || 0, fin));
+  return { fin, four };
+}
+function estLimite(modele) { const t = limites.get(modele); return !!t && t > Date.now(); }
+function heureLocale(t) { return new Date(t).toLocaleTimeString('fr-BE', { hour: '2-digit', minute: '2-digit', timeZone: process.env.TZ || 'Europe/Brussels' }); }
+
 function transcript(conv, project, max = 14000) {
   const lines = [];
   for (const m of conv.messages.slice(0, -1)) {
@@ -259,10 +299,11 @@ function transcript(conv, project, max = 14000) {
 }
 
 async function startJob(project, conv, text, attachments) {
-  const job = { id: conv.id, project, events: [], listeners: new Set(), done: false, parts: [], proc: null, retried: false };
+  const job = { id: conv.id, project, events: [], listeners: new Set(), done: false, parts: [], proc: null, retried: false, essais: new Set(), attentes: 0 };
   jobs.set(conv.id, job);
   const emit = (ev) => { ev.n = job.events.length + 1; job.events.push(ev); for (const l of job.listeners) l(ev); };
   const addText = (t) => {
+    if (/^API Error:/.test(t)) return; // l'erreur brute : l'appli affiche un message plus clair
     const last = job.parts[job.parts.length - 1];
     if (last && last.t === 'text') last.v += t; else job.parts.push({ t: 'text', v: t });
     emit({ type: 'text', text: t });
@@ -280,7 +321,24 @@ async function startJob(project, conv, text, attachments) {
     content = content.map(c => c.type === 'text' ? { type: 'text', text: intro + c.text } : c);
   }
 
-  const launch = (userContent) => {
+  // Modèle de départ : celui qui a marché la dernière fois, sauf s'il est à sa limite.
+  let depart = conv.modele || (conv.vision ? MODELE_IMAGES : null) || null;
+  if (MODELE_IMAGES && content.some(c => c.type === 'image') && !estLimite(MODELE_IMAGES)) depart = MODELE_IMAGES;
+  if (depart && estLimite(depart)) depart = MODELES_SECOURS.find(m => !estLimite(m) && m !== depart) || depart;
+  const avecFil = (userContent, raison) => {
+    const fil = transcript(conv, project);
+    const intro = fil ? `Voici notre discussion jusqu'ici (${raison}) :\n\n${fil}\n\n---\nSon nouveau message :\n` : '';
+    return userContent.map(c => c.type === 'text' ? { type: 'text', text: intro + c.text } : c);
+  };
+  if (depart !== (conv.modele || (conv.vision ? MODELE_IMAGES : null) || null) && conv.sessionId) {
+    conv.sessionId = null;
+    content = avecFil(content, 'reprise avec un autre modèle');
+  }
+
+  const launch = (userContent, modele) => {
+    job.modele = modele || null;
+    job.attenteTimer = null;
+    if (modele) job.essais.add(modele);
     let token = '';
     try { token = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch {}
     const env = {
@@ -292,7 +350,7 @@ async function startJob(project, conv, text, attachments) {
     };
     const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
       '--permission-mode', 'bypassPermissions', '--settings', SETTINGS, '--append-system-prompt', systemPrompt(project)];
-    if (conv.vision && MODELE_IMAGES) args.push('--model', MODELE_IMAGES);
+    if (modele) args.push('--model', modele);
     const resumed = conv.sessionId;
     if (resumed) args.push('--resume', resumed);
     const opts = { cwd: path.join(PROJETS, project), env, stdio: ['pipe', 'pipe', 'pipe'] };
@@ -342,26 +400,56 @@ async function startJob(project, conv, text, attachments) {
       const replayFail = REPLAY_ERROR.test(resultErr || '') || REPLAY_ERROR.test(allText) || REPLAY_ERROR.test(errTail);
       // Une discussion reprise (--resume) qui échoue sur une erreur du serveur d'IA : souvent un ancien
       // état Gemini que fcc refuse de rejouer. On retente une fois avec une session neuve.
-      const apiFail = !!resumed && !!resultErr && API_ERROR.test(resultErr);
+      const apiFail = !!resumed && !!resultErr && API_ERROR.test(resultErr) && !RATE_ERROR.test(resultErr);
       if ((replayFail || apiFail) && !job.retried && !job.stopped) {
         // Nouvelle session, avec le fil de la discussion redonné en texte.
         job.retried = true;
         conv.sessionId = null;
         job.parts = [];
         emit({ type: 'reset' });
-        const fil = transcript(conv, project);
-        const intro = fil ? `Voici notre discussion jusqu'ici (reprise après un changement de modèle) :\n\n${fil}\n\n---\nSon nouveau message :\n` : '';
-        const c2 = userContent.map(c => c.type === 'text' ? { type: 'text', text: intro + c.text } : c);
-        launch(c2);
+        launch(avecFil(userContent, 'reprise après un changement de modèle'), modele);
         return;
       }
+      // Fournisseur à sa limite (429) : on passe au modèle suivant de la chaîne de secours.
+      const errTexte = (resultErr || '') + '\n' + allText;
+      if (!job.stopped && (resultErr || code !== 0) && RATE_ERROR.test(errTexte)) {
+        const { fin } = noterLimite(errTexte, modele);
+        const suivant = MODELES_SECOURS.find(m => !estLimite(m) && !job.essais.has(m));
+        if (suivant) {
+          conv.sessionId = null;
+          job.parts = [];
+          emit({ type: 'reset' });
+          emit({ type: 'status', text: majuscule(`${nomCourt(modele)} est à sa limite, je continue avec ${nomCourt(suivant)}…`) });
+          launch(avecFil(userContent, 'reprise avec un autre modèle'), suivant);
+          return;
+        }
+        // Tout est plein : si une limite se lève dans moins de 2 minutes, on attend et on réessaie.
+        const prochaine = Math.min(fin, ...[...limites.values()].filter(t => t > Date.now()));
+        const attente = prochaine - Date.now();
+        if (attente > 0 && attente <= 120000 && job.attentes < 3) {
+          job.attentes++;
+          job.essais.clear();
+          conv.sessionId = null;
+          job.parts = [];
+          emit({ type: 'reset' });
+          emit({ type: 'status', text: `Tous les modèles sont occupés. Nouvel essai dans ${Math.ceil(attente / 1000)} secondes…` });
+          const t = setTimeout(() => { if (!job.stopped) launch(avecFil(userContent, 'reprise après une attente'), MODELES_SECOURS.find(m => !estLimite(m)) || modele); else finish(0); }, attente + 1000);
+          job.attenteTimer = t;
+          closed = false; // finish pourra être rappelé si on arrête pendant l'attente
+          return;
+        }
+        job.limiteTotale = prochaine;
+      }
       job.done = true;
+      if (!job.limiteTotale && !resultErr && job.modele !== undefined) conv.modele = job.modele;
       if (newSession) conv.sessionId = newSession;
       let error = null;
       if (job.stopped) error = 'Arrêté.';
+      else if (job.limiteTotale) error = `Tous les modèles gratuits ont atteint leur limite pour le moment. Ça revient vers ${heureLocale(job.limiteTotale)}. Tu peux réessayer à ce moment-là. Pour ne plus attendre, on peut ajouter un autre fournisseur gratuit.`;
       else if (resultErr) error = REPLAY_ERROR.test(resultErr) ? 'Le modèle a changé en cours de route et la discussion n\'a pas pu reprendre. Commence une nouvelle discussion.' : resultErr;
       else if (code !== 0 && !job.parts.length) error = 'Claude n\'a pas pu répondre. ' + errTail.split('\n').filter(Boolean).slice(-2).join(' ');
       if (error && REPLAY_ERROR.test(allText)) job.parts = job.parts.filter(p => !(p.t === 'text' && REPLAY_ERROR.test(p.v)));
+      if (job.limiteTotale) job.parts = job.parts.filter(p => !(p.t === 'text' && (API_ERROR.test(p.v) || RATE_ERROR.test(p.v))));
       for (const p of job.parts) if (p.t === 'text') p.v = sansTunnel(p.v, project);
       conv.messages.push({ role: 'assistant', parts: job.parts, error, at: Date.now() });
       try { await saveConv(project, conv); } catch (e) { console.error('[mobile] sauvegarde', e.message); }
@@ -369,10 +457,11 @@ async function startJob(project, conv, text, attachments) {
       emit({ type: 'done' });
       setTimeout(() => { if (jobs.get(conv.id) === job) jobs.delete(conv.id); }, 60000);
     };
+    job.finirMaintenant = () => finish(0);
     proc.on('close', finish);
     proc.on('error', (e) => { errTail += e.message; finish(1); });
   };
-  launch(content);
+  launch(content, depart);
   return job;
 }
 
@@ -642,7 +731,8 @@ async function api(req, res, url) {
   if (p === '/api/stop' && req.method === 'POST') {
     const body = await readBody(req);
     const j = jobs.get(String(body.id || ''));
-    if (j && !j.done && j.proc) { j.stopped = true; j.proc.kill('SIGTERM'); setTimeout(() => { if (!j.done) j.proc.kill('SIGKILL'); }, 5000); }
+    if (j && !j.done && j.attenteTimer) { j.stopped = true; clearTimeout(j.attenteTimer); j.attenteTimer = null; j.finirMaintenant(); }
+    else if (j && !j.done && j.proc) { j.stopped = true; j.proc.kill('SIGTERM'); setTimeout(() => { if (!j.done) j.proc.kill('SIGKILL'); }, 5000); }
     return send(res, 200, { ok: true });
   }
   if (p === '/api/stream' && req.method === 'GET') {
