@@ -17,6 +17,8 @@ services:
     volumes:
       - bureau-config:/config
       - fcc-lien:/fcc-lien
+      # Les projets de l'appli du téléphone, visibles aussi dans le bureau
+      - projets:/config/Projets
     depends_on:
       - fcc
     shm_size: "1gb"
@@ -37,7 +39,27 @@ services:
     mem_limit: 512m
     restart: unless-stopped
 
+  # Claude VPS : l'appli du téléphone (projets, discussions, fichiers).
+  # Même mot de passe que le bureau (PASSWORD). Domaine à donner dans Coolify, port 8080.
+  mobile:
+    build: ./mobile
+    expose:
+      - "8080"
+    environment:
+      - TZ=Europe/Brussels
+      - MOBILE_PASSWORD=${PASSWORD:?Mot de passe obligatoire}
+    volumes:
+      - mobile-data:/data
+      - projets:/projets
+      - fcc-lien:/fcc-lien:ro
+    depends_on:
+      - fcc
+    mem_limit: 768m
+    restart: unless-stopped
+
 volumes:
   bureau-config:
   fcc-data:
   fcc-lien:
+  mobile-data:
+  projets:
