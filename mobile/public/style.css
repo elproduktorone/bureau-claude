@@ -146,3 +146,7 @@ img.dans-texte { max-width: 100%; border-radius: 12px; border: 1px solid var(--b
 .ligne-projet { display: flex; gap: 6px; align-items: stretch; }
 .ligne-projet .element { flex: 1; min-width: 0; }
 .plus-projet { background: var(--carte); border-radius: 12px; padding: 0 14px; font-size: 20px; color: var(--doux); border-radius: 14px; }
+
+.carte-fichier { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: var(--carte2); border-radius: 12px; padding: 10px 12px; margin: 6px 0; }
+.carte-fichier .cf-nom { flex: 1 1 100%; color: var(--texte); text-decoration: none; font-weight: 600; word-break: break-all; }
+.carte-fichier .cf-btn { background: var(--carte); color: var(--accent2, #f3b48a); border-radius: 10px; padding: 7px 12px; text-decoration: none; font-size: 14px; }

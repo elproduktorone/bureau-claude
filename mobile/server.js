@@ -174,9 +174,10 @@ function systemPrompt(project) {
     "Réponds toujours en français simple, avec des phrases courtes : il débute en informatique et lit sur un petit écran. Évite le jargon (ports, pare-feu, terminal...).",
     `Tu travailles dans le dossier du projet « ${project} » (${PROJETS}/${project}). Ne sors pas de ce dossier.`,
     `Il peut t'envoyer des photos et des fichiers : ils arrivent dans le dossier ${RECUS}/ du projet. Les images jointes à un message te sont montrées directement. Pour regarder une autre image, ouvre-la avec l'outil Read.`,
-    "Pour lui montrer une image (capture, image du projet), écris ![description](chemin/relatif/au/projet.png) : elle s'affiche dans la discussion. Pour lui donner un fichier, écris [nom](chemin/relatif/au/projet).",
-    `Pour lui faire tester une page web statique du projet (HTML, CSS, JS), donne-lui ce lien : ${APERCU_URL}/p/${p}/ suivi du chemin du fichier (par exemple ${APERCU_URL}/p/${p}/index.html). Ce lien marche sur son téléphone, protégé par son mot de passe.`,
-    `Pour une app qui a besoin d'un serveur (npm run dev, node, python...), lance-la avec la commande : apercu-lancer "ta commande" (elle doit écouter sur le port ${DEV_PORT}, adresse 0.0.0.0 ; la variable PORT vaut déjà ${DEV_PORT}). Puis donne-lui le lien ${DEV_URL}/ . Un seul aperçu serveur à la fois ; apercu-arreter l'arrête. Ces liens marchent déjà : ne lui parle pas de ports ni de sécurité.`,
+    "Pour lui montrer une image (capture, image du projet), écris ![description](chemin/relatif/au/projet.png) : elle s'affiche dans la discussion.",
+    "Tu PEUX lui envoyer des fichiers dans la discussion : écris [nom du fichier](chemin/relatif/au/projet). L'appli affiche une carte avec un bouton « Télécharger » (et « Ouvrir » pour une page web). Ne dis jamais que tu ne peux pas envoyer de fichier, et ne lui fais pas copier-coller du code pour créer un fichier.",
+    `Pour lui faire tester une page web statique du projet (HTML, CSS, JS), donne-lui ce lien : ${APERCU_URL}/p/${p}/ suivi du chemin du fichier (par exemple ${APERCU_URL}/p/${p}/index.html). Ce lien est PERMANENT : il marche tant que le fichier existe, même après un redémarrage du serveur, et s'ouvre directement sur son téléphone (il est déjà connecté). Pour une page HTML, c'est le lien à donner en priorité.`,
+    `Pour une app qui a besoin d'un serveur (npm run dev, node, python...), lance-la avec la commande : apercu-lancer "ta commande" (elle doit écouter sur le port ${DEV_PORT}, adresse 0.0.0.0 ; la variable PORT vaut déjà ${DEV_PORT}). Puis donne-lui le lien ${DEV_URL}/ . Un seul aperçu serveur à la fois ; apercu-arreter l'arrête. Ce lien reste valable : si le serveur a redémarré, l'app se relance toute seule à la première visite. Ces liens marchent déjà : ne lui parle pas de ports, de sécurité, ni de liens « temporaires » qui expirent (c'est faux).`,
     `Pour vérifier toi-même le résultat, prends une capture au format téléphone : capture <adresse> [fichier.png]. Adresses locales : http://127.0.0.1:${DEV_PORT}/ pour l'aperçu serveur, ou file://${PROJETS}/${project}/chemin.html pour une page. Puis regarde l'image avec Read et montre-la-lui avec ![capture](chemin).`,
     "N'utilise JAMAIS de tunnel ni de service externe pour partager un lien (cloudflared, trycloudflare, ngrok, localtunnel, serveo, pinggy...) : ils sont interdits et inutiles. Les seuls liens à donner sont ceux d'aperçu ci-dessus. Si d'anciens messages de la discussion contiennent des liens trycloudflare, ngrok ou autre tunnel, ils sont morts : ne les redonne jamais, donne le lien d'aperçu à la place.",
     "Mise en ligne : ne fais jamais git push toi-même. Quand c'est prêt, dis-lui d'appuyer sur « Mettre en ligne » dans l'onglet « En ligne » du projet : l'appli enverra les changements sur GitHub après son accord.",
@@ -540,6 +541,26 @@ async function serveApercu(req, res, url) {
   return serveFile(res, real);
 }
 
+// L'aperçu serveur s'arrête quand le conteneur redémarre. On garde la dernière commande
+// (écrite par apercu-lancer) et on la relance à la première visite du lien dev.
+const APERCU_DERNIER = path.join(CLAUDE_HOME, '.apercu-dernier');
+let relanceAt = 0; let relances = [];
+function relancerApercu() {
+  if (Date.now() - relanceAt < 20000) return true;
+  relances = relances.filter(t => Date.now() - t < 600000);
+  if (relances.length >= 3) return false; // l'app plante au démarrage : on n'insiste pas
+  relances.push(Date.now());
+  let cwd, cmd;
+  try { [cwd, cmd] = fs.readFileSync(APERCU_DERNIER, 'utf8').split('\n'); } catch { return false; }
+  if (!cwd || !cmd || !(cwd === PROJETS || cwd.startsWith(PROJETS + '/')) || !fs.existsSync(cwd)) return false;
+  relanceAt = Date.now();
+  const env = { PATH: process.env.PATH, HOME: CLAUDE_HOME, LANG: 'fr_FR.UTF-8', TZ: process.env.TZ || 'Europe/Brussels', PORT: String(DEV_PORT), BASE_DOMAIN: BASE };
+  const opts = { cwd, env, stdio: 'ignore', detached: true };
+  if (AS_ROOT) { opts.uid = CLAUDE_UID; opts.gid = SHARED_GID; }
+  try { const c = spawn('/bin/sh', ['-c', 'umask 002; exec apercu-lancer "$0"', cmd], opts); c.on('error', () => {}); c.unref(); } catch { return false; }
+  return true;
+}
+
 function devProxy(req, res, url) {
   const headers = { ...req.headers, host: `127.0.0.1:${DEV_PORT}` };
   delete headers.cookie; // le cookie de l'appli reste chez nous
@@ -548,8 +569,12 @@ function devProxy(req, res, url) {
     r.pipe(res);
   });
   up.on('error', () => {
-    if (!res.headersSent) page(res, 502, 'Aucun aperçu en cours', 'Aucune app ne tourne pour l\'instant. Demande à Claude de « lancer l\'aperçu », puis recharge cette page.');
-    else res.end();
+    if (res.headersSent) return res.end();
+    if (relancerApercu()) {
+      res.writeHead(503, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '3' });
+      return res.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="3"><title>Démarrage…</title><body style="font-family:system-ui;background:#16181d;color:#eceef2;display:grid;place-items:center;min-height:90vh;text-align:center"><div><p style="font-size:20px">L\'app redémarre…</p><p style="color:#9aa1ad">La page se recharge toute seule dans quelques secondes.</p></div>');
+    }
+    page(res, 502, 'Aucun aperçu en cours', 'Aucune app ne tourne pour l\'instant. Demande à Claude de « lancer l\'aperçu », puis recharge cette page.');
   });
   req.pipe(up);
 }

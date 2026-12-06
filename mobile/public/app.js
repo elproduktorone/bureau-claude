@@ -57,12 +57,24 @@ function lien(u, projet) {
   if (/^[a-z]+:/i.test(u)) return '#';
   return projet ? rawUrl(projet, u.replace(/^\.?\//, '')) : '#';
 }
+// Un lien vers un fichier du projet devient une carte : Ouvrir (aperçu pour une page web) + Télécharger.
+function carteOuLien(t, u, projet) {
+  if (/^(https?:|mailto:|#)/i.test(u) || /^[a-z]+:/i.test(u) || !projet) return `<a href="${esc(lien(u, projet))}" target="_blank" rel="noopener">${t}</a>`;
+  const chemin = u.replace(/^\.?\//, '').replace(/^\/projets\/[^/]+\//, '');
+  const nom = chemin.split('/').pop() || chemin;
+  const web = /\.html?$/i.test(chemin);
+  const ouvrir = web && infos.apercu ? infos.apercu + '/p/' + enc(projet) + '/' + encChemin(chemin) : rawUrl(projet, chemin);
+  const icone = web ? '🌐' : /\.(png|jpe?g|gif|webp|svg)$/i.test(chemin) ? '🖼' : /\.(zip|apk|tar|gz)$/i.test(chemin) ? '📦' : '📄';
+  return `<span class="carte-fichier"><a class="cf-nom" href="${esc(ouvrir)}" target="_blank" rel="noopener">${icone} ${t}</a>` +
+    `<a class="cf-btn" href="${esc(ouvrir)}" target="_blank" rel="noopener">Ouvrir</a>` +
+    `<a class="cf-btn" href="${esc(rawUrl(projet, chemin, true))}" download="${esc(nom)}">Télécharger</a></span>`;
+}
 function inline(s, projet) {
   const codes = [];
   s = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
   s = esc(s)
     .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, u) => `<img class="dans-texte" src="${esc(lien(u.replace(/&amp;/g, '&'), projet))}" alt="${alt}" loading="lazy">`)
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => `<a href="${esc(lien(u.replace(/&amp;/g, '&'), projet))}" target="_blank" rel="noopener">${t}</a>`)
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => carteOuLien(t, u.replace(/&amp;/g, '&'), projet))
     .replace(/(^|[\s(])(https?:\/\/[^\s<)"]+[^\s<)".,;:!?])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<em>$2</em>')
