@@ -70,7 +70,10 @@ function inline(s, projet) {
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => '<code>' + esc(codes[i]) + '</code>');
 }
 const BLOC = /^(```|#{1,6}\s|\s*[-*•]\s|\s*\d+[.)]\s|>|\|.*\|\s*$|-{3,}\s*$|\*{3,}\s*$)/;
+const TUNNEL = /https?:\/\/[a-z0-9.-]*(trycloudflare\.com|ngrok(-free)?\.(app|dev|io)|loca\.lt|localtunnel\.me|serveo\.net|pinggy\.(io|link)|lhr\.life)[^\s)\]"'<>]*/gi;
 function markdown(src, projet) {
+  // Les liens de tunnel sont morts : on montre le lien d'aperçu du projet à la place.
+  if (projet && infos && infos.apercu) src = src.replace(TUNNEL, m => infos.apercu + '/p/' + enc(projet) + '/' + m.replace(/^https?:\/\/[^/]+\/?/, ''));
   const out = []; const lines = src.replace(/\r/g, '').split('\n'); let i = 0;
   while (i < lines.length) {
     const l = lines[i];

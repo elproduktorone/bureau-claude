@@ -175,7 +175,7 @@ function systemPrompt(project) {
     `Pour lui faire tester une page web statique du projet (HTML, CSS, JS), donne-lui ce lien : ${APERCU_URL}/p/${p}/ suivi du chemin du fichier (par exemple ${APERCU_URL}/p/${p}/index.html). Ce lien marche sur son téléphone, protégé par son mot de passe.`,
     `Pour une app qui a besoin d'un serveur (npm run dev, node, python...), lance-la avec la commande : apercu-lancer "ta commande" (elle doit écouter sur le port ${DEV_PORT}, adresse 0.0.0.0 ; la variable PORT vaut déjà ${DEV_PORT}). Puis donne-lui le lien ${DEV_URL}/ . Un seul aperçu serveur à la fois ; apercu-arreter l'arrête. Ces liens marchent déjà : ne lui parle pas de ports ni de sécurité.`,
     `Pour vérifier toi-même le résultat, prends une capture au format téléphone : capture <adresse> [fichier.png]. Adresses locales : http://127.0.0.1:${DEV_PORT}/ pour l'aperçu serveur, ou file://${PROJETS}/${project}/chemin.html pour une page. Puis regarde l'image avec Read et montre-la-lui avec ![capture](chemin).`,
-    "N'utilise JAMAIS de tunnel ni de service externe pour partager un lien (cloudflared, trycloudflare, ngrok, localtunnel, serveo, pinggy...) : ils sont interdits et inutiles. Les seuls liens à donner sont ceux d'aperçu ci-dessus.",
+    "N'utilise JAMAIS de tunnel ni de service externe pour partager un lien (cloudflared, trycloudflare, ngrok, localtunnel, serveo, pinggy...) : ils sont interdits et inutiles. Les seuls liens à donner sont ceux d'aperçu ci-dessus. Si d'anciens messages de la discussion contiennent des liens trycloudflare, ngrok ou autre tunnel, ils sont morts : ne les redonne jamais, donne le lien d'aperçu à la place.",
     "Mise en ligne : ne fais jamais git push toi-même. Quand c'est prêt, dis-lui d'appuyer sur « Mettre en ligne » dans l'onglet « En ligne » du projet : l'appli enverra les changements sur GitHub après son accord.",
     "Ne mets jamais de mot de passe, de clé API ni de jeton dans un fichier ou une réponse.",
     "Avant de supprimer des fichiers ou de faire un gros changement, explique ce que tu vas faire et attends son accord dans le message suivant.",
@@ -238,13 +238,19 @@ async function buildContent(project, text, attachments) {
 // en redonnant le fil de la discussion sous forme de texte.
 const REPLAY_ERROR = /cannot be replayed|start a fresh (turn|conversation)|cannot continue through a different protocol/i;
 
-function transcript(conv, max = 14000) {
+// Liens de tunnels (trycloudflare, ngrok...) : interdits, et ceux des anciennes réponses sont morts.
+const TUNNEL_URL = /https?:\/\/[a-z0-9.-]*(trycloudflare\.com|ngrok(-free)?\.(app|dev|io)|loca\.lt|localtunnel\.me|serveo\.net|pinggy\.(io|link)|lhr\.life)[^\s)\]"'<>]*/gi;
+function sansTunnel(t, project) { return String(t).replace(TUNNEL_URL, m => `${APERCU_URL}/p/${encPath(project)}/` + m.replace(/^https?:\/\/[^/]+\/?/, '')); }
+// Erreur de l'API (fcc) : on retente une fois avec une session neuve.
+const API_ERROR = /API Error|server-side issue|inference gateway|\b5\d\d\b|overloaded|fcc:8082/i;
+
+function transcript(conv, project, max = 14000) {
   const lines = [];
   for (const m of conv.messages.slice(0, -1)) {
     if (m.role === 'user') lines.push('Lui : ' + m.text + (m.attachments && m.attachments.length ? ` (fichiers joints : ${m.attachments.join(', ')})` : ''));
     else {
       const t = (m.parts || []).map(p => p.t === 'text' ? p.v : `[${p.v}]`).join('\n').trim();
-      if (t && !REPLAY_ERROR.test(t)) lines.push('Toi : ' + t);
+      if (t && !REPLAY_ERROR.test(t) && !API_ERROR.test(t)) lines.push('Toi : ' + sansTunnel(t, project));
     }
   }
   let s = lines.join('\n\n');
@@ -261,8 +267,18 @@ async function startJob(project, conv, text, attachments) {
     if (last && last.t === 'text') last.v += t; else job.parts.push({ t: 'text', v: t });
     emit({ type: 'text', text: t });
   };
-  const content = await buildContent(project, text, attachments);
+  let content = await buildContent(project, text, attachments);
   if (content.some(c => c.type === 'image')) conv.vision = true;
+  // Ancienne discussion qui contient des liens de tunnel : on la nettoie et on repart d'une session
+  // neuve avec le fil nettoyé, pour que Claude ne recopie plus ces liens morts.
+  const aTunnel = (m) => (m.parts || []).some(p => p.t === 'text' && (TUNNEL_URL.lastIndex = 0, TUNNEL_URL.test(p.v)));
+  if (conv.sessionId && conv.messages.some(aTunnel)) {
+    const fil = transcript(conv, project);
+    for (const m of conv.messages) for (const p of (m.parts || [])) if (p.t === 'text') p.v = sansTunnel(p.v, project);
+    conv.sessionId = null;
+    const intro = `Voici notre discussion jusqu'ici. Les anciens liens de tunnel étaient morts et ont été remplacés par le lien d'aperçu :\n\n${fil}\n\n---\nSon nouveau message :\n`;
+    content = content.map(c => c.type === 'text' ? { type: 'text', text: intro + c.text } : c);
+  }
 
   const launch = (userContent) => {
     let token = '';
@@ -277,7 +293,8 @@ async function startJob(project, conv, text, attachments) {
     const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
       '--permission-mode', 'bypassPermissions', '--settings', SETTINGS, '--append-system-prompt', systemPrompt(project)];
     if (conv.vision && MODELE_IMAGES) args.push('--model', MODELE_IMAGES);
-    if (conv.sessionId) args.push('--resume', conv.sessionId);
+    const resumed = conv.sessionId;
+    if (resumed) args.push('--resume', resumed);
     const opts = { cwd: path.join(PROJETS, project), env, stdio: ['pipe', 'pipe', 'pipe'] };
     if (AS_ROOT) { opts.uid = CLAUDE_UID; opts.gid = SHARED_GID; }
     const proc = spawn('/bin/sh', ['-c', 'umask 002; exec "$0" "$@"', CLAUDE_BIN, ...args], opts);
@@ -323,13 +340,16 @@ async function startJob(project, conv, text, attachments) {
       closed = true;
       const allText = job.parts.filter(p => p.t === 'text').map(p => p.v).join('\n');
       const replayFail = REPLAY_ERROR.test(resultErr || '') || REPLAY_ERROR.test(allText) || REPLAY_ERROR.test(errTail);
-      if (replayFail && !job.retried && !job.stopped) {
+      // Une discussion reprise (--resume) qui échoue sur une erreur du serveur d'IA : souvent un ancien
+      // état Gemini que fcc refuse de rejouer. On retente une fois avec une session neuve.
+      const apiFail = !!resumed && !!resultErr && API_ERROR.test(resultErr);
+      if ((replayFail || apiFail) && !job.retried && !job.stopped) {
         // Nouvelle session, avec le fil de la discussion redonné en texte.
         job.retried = true;
         conv.sessionId = null;
         job.parts = [];
         emit({ type: 'reset' });
-        const fil = transcript(conv);
+        const fil = transcript(conv, project);
         const intro = fil ? `Voici notre discussion jusqu'ici (reprise après un changement de modèle) :\n\n${fil}\n\n---\nSon nouveau message :\n` : '';
         const c2 = userContent.map(c => c.type === 'text' ? { type: 'text', text: intro + c.text } : c);
         launch(c2);
@@ -342,6 +362,7 @@ async function startJob(project, conv, text, attachments) {
       else if (resultErr) error = REPLAY_ERROR.test(resultErr) ? 'Le modèle a changé en cours de route et la discussion n\'a pas pu reprendre. Commence une nouvelle discussion.' : resultErr;
       else if (code !== 0 && !job.parts.length) error = 'Claude n\'a pas pu répondre. ' + errTail.split('\n').filter(Boolean).slice(-2).join(' ');
       if (error && REPLAY_ERROR.test(allText)) job.parts = job.parts.filter(p => !(p.t === 'text' && REPLAY_ERROR.test(p.v)));
+      for (const p of job.parts) if (p.t === 'text') p.v = sansTunnel(p.v, project);
       conv.messages.push({ role: 'assistant', parts: job.parts, error, at: Date.now() });
       try { await saveConv(project, conv); } catch (e) { console.error('[mobile] sauvegarde', e.message); }
       if (error) emit({ type: 'error', text: error });

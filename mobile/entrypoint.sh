@@ -4,6 +4,8 @@
 # - Claude tourne sous « claude » (1001, groupe 1000) et ne voit que les projets.
 # - Les projets appartiennent au groupe 1000 (le bureau) et restent modifiables par tous les deux.
 set -e
+# Aucun tunnel ne doit survivre (cloudflared, ngrok...).
+pkill -f 'cloudflared|ngrok|localtunnel' 2>/dev/null || true
 mkdir -p /data /projets /data/claude /data/git /data/conversations
 
 # Passage depuis la première version (tout tournait sous 1000) : on garde les sessions de Claude.
