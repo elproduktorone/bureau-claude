@@ -3,7 +3,9 @@
 # Exemple : apercu-lancer "npm run dev"
 [ -z "$1" ] && { echo "Utilisation : apercu-lancer \"commande\" (l'app doit écouter sur le port ${PORT:-3000}, adresse 0.0.0.0)"; exit 1; }
 D=/tmp/apercu; mkdir -p "$D"
-apercu-arreter >/dev/null 2>&1
+apercu-arreter --garder >/dev/null 2>&1
+# Souvenir de la commande : l'aperçu redémarre tout seul si le serveur a redémarré.
+printf '%s\n%s\n' "$(pwd)" "$1" > "$HOME/.apercu-dernier" 2>/dev/null || true
 export PORT="${PORT:-3000}" HOST=0.0.0.0 HOSTNAME=0.0.0.0 BROWSER=none
 setsid sh -c "$1" >"$D/journal.txt" 2>&1 < /dev/null &
 echo $! > "$D/pid"

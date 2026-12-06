@@ -1,6 +1,8 @@
 #!/bin/sh
 # Arrête l'aperçu lancé par apercu-lancer.
 D=/tmp/apercu
+# Arrêt voulu (sans --garder) : on oublie la commande, l'aperçu ne redémarrera pas tout seul.
+[ "$1" = "--garder" ] || rm -f "$HOME/.apercu-dernier"
 if [ -f "$D/pid" ]; then
   P=$(cat "$D/pid")
   kill -TERM -- "-$P" 2>/dev/null || kill -TERM "$P" 2>/dev/null
