@@ -543,6 +543,36 @@ async function api(req, res, url) {
     }
     return send(res, 200, { name });
   }
+  if (p === '/api/projects/delete' && req.method === 'POST') {
+    // Supprime un projet. mode « effacer » : dossier et discussions effacés pour de bon.
+    // mode « corbeille » : tout est mis de côté dans Projets/.corbeille (récupérable depuis le bureau).
+    const body = await readBody(req);
+    const name = cleanName(body.name);
+    const dir = projectDir(name);
+    if (!dir) return send(res, 404, { error: 'Projet introuvable.' });
+    if (body.mode !== 'effacer' && body.mode !== 'corbeille') return send(res, 400, { error: 'Choix invalide.' });
+    for (const j of jobs.values()) if (!j.done && j.project === name) return send(res, 409, { error: 'Claude travaille encore dans ce projet. Attends la fin ou arrête-le.' });
+    // L'aperçu serveur tourne peut-être dans ce projet : on l'arrête.
+    try {
+      const pid = Number(fs.readFileSync('/tmp/apercu/pid', 'utf8').trim());
+      const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
+      if (pid > 1 && (cwd === dir || cwd.startsWith(dir + '/'))) { try { process.kill(-pid, 'SIGTERM'); } catch { process.kill(pid, 'SIGTERM'); } }
+    } catch {}
+    const conv = convDir(name);
+    if (body.mode === 'effacer') {
+      await fsp.rm(dir, { recursive: true, force: true });
+      await fsp.rm(conv, { recursive: true, force: true });
+      return send(res, 200, { ok: true });
+    }
+    const stamp = new Date().toLocaleString('sv-SE', { timeZone: process.env.TZ || 'Europe/Brussels' }).slice(0, 16).replace(/[-:]/g, '').replace(' ', '-');
+    const corb = path.join(PROJETS, '.corbeille');
+    await fsp.mkdir(corb, { recursive: true });
+    await shareOwner(corb, 0o2775).catch(() => {});
+    const cible = path.join(corb, `${name} (${stamp})`);
+    await fsp.rename(dir, cible);
+    if (fs.existsSync(conv)) await fsp.rename(conv, path.join(cible, '.discussions')).catch(() => {});
+    return send(res, 200, { ok: true, corbeille: `.corbeille/${name} (${stamp})` });
+  }
   if (p === '/api/conversations' && req.method === 'GET') {
     const project = url.searchParams.get('project');
     if (!projectDir(project)) return send(res, 404, { error: 'Projet introuvable.' });

@@ -196,13 +196,40 @@ async function vueProjets() {
   const d = await api('/api/projects');
   if (!d.projects.length) plus.open = true;
   liste.replaceChildren(...(d.projects.length ? d.projects.map(p =>
-    h('button', { class: 'element', onclick: () => { location.hash = '#/p/' + enc(p.name); } },
-      h('span', { class: 'pastille' }, p.git ? '🌐' : '📁'), h('span', { class: 'nom' }, p.name), h('span', { class: 'info' }, quand(p.updated))))
+    h('div', { class: 'ligne-projet' },
+      h('button', { class: 'element', onclick: () => { location.hash = '#/p/' + enc(p.name); } },
+        h('span', { class: 'pastille' }, p.git ? '🌐' : '📁'), h('span', { class: 'nom' }, p.name), h('span', { class: 'info' }, quand(p.updated))),
+      h('button', { class: 'plus-projet', 'aria-label': 'Options du projet', onclick: () => feuille([
+        { nom: 'Ouvrir', faire: () => { location.hash = '#/p/' + enc(p.name); } },
+        { nom: 'Supprimer ce projet', danger: true, faire: () => supprimerProjet(p.name) },
+      ], p.name) }, '⋯')))
     : [h('div', { class: 'vide' }, 'Aucun projet pour l\'instant. Crée-en un ci-dessus, ou copie une de tes apps depuis GitHub.')]));
 }
 
+function supprimerProjet(projet) {
+  const faire = async (mode) => {
+    try {
+      await api('/api/projects/delete', { name: projet, mode });
+      toast(mode === 'effacer' ? 'Projet « ' + projet + ' » effacé' : 'Projet mis à la corbeille');
+      if (location.hash === '#/' || location.hash === '') route(); else location.hash = '#/';
+    } catch (x) { if (x.message !== 'connexion') toast(x.message); }
+  };
+  feuille([
+    { nom: '🗑 Supprimer le projet et effacer tous ses fichiers', danger: true, faire: () => feuille([
+      { nom: 'Oui, tout effacer définitivement', danger: true, faire: () => faire('effacer') },
+    ], 'Effacer « ' + projet + ' » ? Tous ses fichiers et ses discussions seront effacés pour de bon, aussi dans le bureau. Impossible de revenir en arrière.') },
+    { nom: '📦 Supprimer le projet mais garder ses fichiers dans la corbeille', faire: () => faire('corbeille') },
+  ], 'Supprimer le projet « ' + projet + ' » ? Que faire de ses fichiers ?');
+}
+function menuProjet(projet) {
+  return () => feuille([
+    { nom: 'Supprimer ce projet', danger: true, faire: () => supprimerProjet(projet) },
+    { nom: (pref.get('lectureAuto', false) ? '✓ ' : '') + 'Lire les réponses à voix haute automatiquement', faire: basculerLecture },
+    { nom: 'Ouvrir la page des aperçus', faire: () => window.open(infos.apercu || '/', '_blank') },
+  ]);
+}
 async function vueProjet(projet, onglet, chemin) {
-  entete(projet, '#/', menuGeneral);
+  entete(projet, '#/', menuProjet(projet));
   vue.className = '';
   const corps = h('div');
   const base = '#/p/' + enc(projet);
