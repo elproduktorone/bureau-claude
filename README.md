@@ -23,6 +23,19 @@ le relais qui envoie Claude vers d'autres fournisseurs (NVIDIA, Gemini, Kilo, LL
   de `/config/.fcc` sont repris automatiquement (l'ancien dossier n'est pas effacé).
 - Ne pas utiliser « Integrations > Connect » dans Free Claude Code : le lien est déjà fait.
 
+## Claude VPS : l'appli du téléphone (service `mobile`)
+- Une petite appli (dossier `mobile/`) à installer sur l'écran d'accueil du téléphone.
+  Elle pilote **Claude Code** sur le VPS, branché sur Free Claude Code (`fcc:8082`, même jeton que le bureau).
+- Un projet = un dossier dans le volume `projets`. Ces dossiers apparaissent aussi dans le bureau,
+  dans `Projets`. Les discussions sont gardées dans le volume `mobile-data`.
+- Mot de passe : le même que le bureau (`PASSWORD`). Le téléphone s'en souvient 90 jours.
+  Changer `PASSWORD` dans Coolify déconnecte tous les téléphones. 5 erreurs = blocage 5 minutes.
+- Garde-fous : Claude ne voit pas les clés API (elles restent dans le conteneur `fcc`), ne voit que
+  les dossiers des projets, et `git push` / `sudo` lui sont refusés (la mise en ligne viendra plus tard).
+- Mémoire limitée à 768 Mo. Au plus 2 discussions travaillent en même temps.
+- Domaine du service `mobile` dans Coolify : `https://claude.62-77-157-118.sslip.io:8080`
+- Mettre à jour Claude Code : changer `CLAUDE_CODE_VERSION` dans `mobile/Dockerfile`, puis Redeploy.
+
 ## Installation sur Coolify
 1. New Resource > Public Repository > ce dépôt, build pack **Docker Compose**.
 2. Domaine du service `bureau` : `https://bureau.62-77-157-118.sslip.io:3000`
