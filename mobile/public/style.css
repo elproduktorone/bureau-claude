@@ -142,3 +142,7 @@ img.dans-texte { max-width: 100%; border-radius: 12px; border: 1px solid var(--b
   padding: 10px 16px; border-radius: 12px; z-index: 30; box-shadow: 0 6px 20px rgba(0,0,0,.4); transition: opacity .4s; max-width: 90vw; text-align: center; }
 .toast.parti { opacity: 0; }
 .statut { color: var(--doux); font-size: 13px; font-style: italic; margin: 4px 0; }
+
+.ligne-projet { display: flex; gap: 6px; align-items: stretch; }
+.ligne-projet .element { flex: 1; min-width: 0; }
+.plus-projet { background: var(--carte); border-radius: 12px; padding: 0 14px; font-size: 20px; color: var(--doux); border-radius: 14px; }
