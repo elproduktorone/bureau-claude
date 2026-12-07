@@ -86,6 +86,17 @@ async function synchroniserProjet(force) {
   await fsp.writeFile(path.join(MOI, 'LISEZMOI.md'), LISEZMOI);
   partager(MOI);
 }
+// CLAUDE.md : lu automatiquement par Claude Code dans ce projet. Le gardien le remet s'il manque
+// ou s'il est encore le sien (Claude peut le compléter : il retire alors la première ligne).
+async function ecrireClaudeMd() {
+  const src = path.join(__dirname, 'CLAUDE.md');
+  const dst = path.join(MOI, 'CLAUDE.md');
+  if (!existe(src) || !existe(MOI)) return;
+  const actuel = await fsp.readFile(dst, 'utf8').catch(() => null);
+  if (actuel !== null && !actuel.startsWith('<!-- Fichier écrit par le gardien')) return;
+  await fsp.copyFile(src, dst);
+  partager(dst);
+}
 async function resultat(ok, message) {
   const r = { ok, message, quand: Date.now() };
   log(ok ? 'OK' : 'ÉCHEC', message);
@@ -236,6 +247,7 @@ async function surveiller() {
   } else {
     await synchroniserProjet(false);
   }
+  await ecrireClaudeMd().catch(e => log('CLAUDE.md', e.message));
   lancer();
   surveiller();
 })().catch(e => { console.error('[gardien] démarrage impossible, lancement direct', e); require(path.join(IMAGE, 'server.js')); });
