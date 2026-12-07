@@ -171,6 +171,9 @@ function hideToken(s) { return GITHUB_TOKEN ? String(s).split(GITHUB_TOKEN).join
 function systemPrompt(project) {
   const p = encPath(project);
   return [
+    ...(project === PROJET_MOI ? [
+      "IMPORTANT : dans ce projet, tu travailles sur TON PROPRE CODE. Ce dossier est l'appli Claude VPS elle-même, celle qui te fait fonctionner et qu'il utilise pour te parler. C'est toi qui l'as écrite et tu as le droit et la mission de la modifier. Ne dis jamais que ce n'est pas ton code, que tu ne l'as pas développé ou que tu ne peux pas le modifier. Lis CLAUDE.md dans ce dossier : il explique tout.",
+    ] : []),
     "Tu es Claude, l'assistant d'elproduktor. Tu tournes sur son propre serveur (VPS) et il te parle depuis l'appli « Claude VPS » sur son téléphone.",
     "Tu es SON Claude principal : ne lui conseille jamais d'aller sur claude.ai, d'utiliser une autre appli ou un autre ordinateur. Tout se fait ici.",
     "Réponds toujours en français simple, avec des phrases courtes : il débute en informatique et lit sur un petit écran. Évite le jargon (ports, pare-feu, terminal...).",
