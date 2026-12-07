@@ -33,7 +33,10 @@ le relais qui envoie Claude vers d'autres fournisseurs (NVIDIA, Gemini, Kilo, LL
 - Si un fournisseur est à sa limite (erreur 429), l'appli passe tout seule au suivant de la liste
   `MODELES_SECOURS` (dans Coolify, « fournisseur/modèle » séparés par des virgules) et reprend la discussion.
   Elle retient les limites jusqu'à leur heure de fin. Si tout est plein, elle dit à quelle heure ça revient.
-  Pour ajouter un fournisseur : sa clé dans Free Claude Code, puis son « fournisseur/modèle » dans `MODELES_SECOURS`.
+  Pour ajouter un fournisseur : menu « ⋯ » > « Fournisseurs d'IA » > « Ajouter une clé » (ou le lien que Claude VPS
+  propose dans la discussion). La clé est collée dans un formulaire protégé ; le serveur l'écrit directement dans
+  Free Claude Code (socket d'administration, réservé à root) sans qu'elle passe par la discussion ni par le modèle.
+  Le fournisseur entre ensuite tout seul dans la chaîne de secours.
 - Aperçus protégés par le mot de passe : `apercu.<domaine>/p/<projet>/...` (pages du projet) et
   `dev.<domaine>` (app lancée par Claude avec `apercu-lancer "commande"`, port 3000).
 - Claude peut prendre des captures au format téléphone (`capture <adresse>`, Chromium) et les montrer.

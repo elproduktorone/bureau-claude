@@ -59,6 +59,8 @@ function lien(u, projet) {
 }
 // Un lien vers un fichier du projet devient une carte : Ouvrir (aperçu pour une page web) + Télécharger.
 function carteOuLien(t, u, projet) {
+  const cle = /^#\/cle(?:\/([A-Z0-9_]+))?$/.exec(u);
+  if (cle) return `<a href="#" class="lien-cle" data-cle="${esc(cle[1] || '')}">🔑 ${t}</a>`;
   if (/^(https?:|mailto:|#)/i.test(u) || /^[a-z]+:/i.test(u) || !projet) return `<a href="${esc(lien(u, projet))}" target="_blank" rel="noopener">${t}</a>`;
   const chemin = u.replace(/^\.?\//, '').replace(/^\/projets\/[^/]+\//, '');
   const nom = chemin.split('/').pop() || chemin;
@@ -130,6 +132,8 @@ function markdown(src, projet) {
 document.addEventListener('click', e => {
   const b = e.target.closest('.copier');
   if (b) { const code = b.closest('.code').querySelector('code').textContent; navigator.clipboard.writeText(code).then(() => { b.textContent = 'Copié ✓'; setTimeout(() => { b.textContent = 'Copier'; }, 1500); }); return; }
+  const lc = e.target.closest('a.lien-cle');
+  if (lc) { e.preventDefault(); formulaireCle(lc.dataset.cle); return; }
   const img = e.target.closest('img.dans-texte, img.vignette');
   if (img) { const f = h('div', { class: 'visionneuse', onclick: () => f.remove() }, h('img', { src: img.src })); document.body.append(f); }
 });
@@ -181,11 +185,49 @@ function basculerLecture() {
   const auto = pref.get('lectureAuto', false);
   pref.set('lectureAuto', !auto); toast(auto ? 'Lecture automatique coupée' : 'Lecture automatique activée');
 }
+// ---------- fournisseurs d'IA et clés ----------
+async function voirFournisseurs() {
+  try {
+    const d = await api('/api/config?rafraichir=1');
+    feuille([{ nom: '🔑 Ajouter une clé de fournisseur', fort: true, faire: () => formulaireCle('') }], h('pre', { class: 'fichier' }, d.texte));
+  } catch (x) { toast(x.message); }
+}
+// La clé est collée ici et part directement au serveur, qui l'écrit dans Free Claude Code.
+// Elle n'entre jamais dans la discussion : Claude ne la voit pas.
+async function formulaireCle(cleChoisie) {
+  let liste;
+  try { liste = (await api('/api/fournisseurs/liste')).fournisseurs; } catch (x) { toast(x.message); return; }
+  const choix = h('select', { class: 'champ' }, h('option', { value: '' }, 'Choisis le fournisseur…'),
+    liste.map(f => h('option', { value: f.key, disabled: f.locked, selected: f.key === cleChoisie },
+      `${f.cles ? '✓ ' : ''}${f.label}${f.section && f.section !== f.label ? ' · ' + f.section : ''}${f.locked ? ' (fixée par le serveur)' : ''}`)));
+  const valeur = h('input', { class: 'champ', type: 'password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'Colle la clé ici' });
+  const voir = h('label', { class: 'case' }, h('input', { type: 'checkbox', onchange: e => { valeur.type = e.target.checked ? 'text' : 'password'; } }), ' Afficher la clé');
+  const info = h('div', { class: 'feuille-texte' }, "La clé va directement dans Free Claude Code, qui la vérifie. Elle n'apparaît pas dans la discussion : Claude ne la voit jamais.");
+  const msg = h('div', { class: 'cle-message' });
+  const ok = h('button', { class: 'fort' }, 'Enregistrer la clé');
+  const f = h('div', { class: 'feuille', onclick: e => { if (e.target === f) f.remove(); } },
+    h('div', { class: 'boite' }, h('div', { class: 'feuille-titre' }, '🔑 Ajouter une clé'), info, choix, valeur, voir, msg, ok,
+      h('button', { onclick: () => f.remove() }, 'Fermer')));
+  ok.onclick = async () => {
+    if (!choix.value) { msg.textContent = 'Choisis le fournisseur.'; return; }
+    if (!valeur.value.trim()) { msg.textContent = 'Colle la clé.'; valeur.focus(); return; }
+    ok.disabled = true; msg.textContent = 'Vérification de la clé…';
+    try {
+      const d = await api('/api/fournisseurs/cle', { key: choix.value, valeur: valeur.value.trim() });
+      valeur.value = '';
+      f.remove();
+      feuille([], '✅ ' + d.message + '\n\nOrdre de secours maintenant : ' + (d.chaine || []).join(' > '));
+    } catch (x) { msg.textContent = '⚠️ ' + x.message; ok.disabled = false; }
+  };
+  document.body.append(f);
+  (cleChoisie ? valeur : choix).focus();
+}
+
 function menuGeneral() {
   feuille([
     { nom: (pref.get('lectureAuto', false) ? '✓ ' : '') + 'Lire les réponses à voix haute automatiquement', faire: basculerLecture },
     { nom: 'Ouvrir la page des aperçus', faire: () => window.open(infos.apercu || '/', '_blank') },
-    { nom: 'Fournisseurs d\'IA', faire: async () => { try { const d = await api('/api/config?rafraichir=1'); feuille([], h('pre', { class: 'fichier' }, d.texte)); } catch (x) { toast(x.message); } } },
+    { nom: 'Fournisseurs d\'IA', faire: voirFournisseurs },
     { nom: 'Se déconnecter', danger: true, faire: async () => { await api('/api/logout', {}); afficherConnexion(); } },
   ]);
 }
@@ -237,7 +279,7 @@ function supprimerProjet(projet) {
 function menuProjet(projet) {
   return () => feuille([
     { nom: 'Supprimer ce projet', danger: true, faire: () => supprimerProjet(projet) },
-    { nom: 'Fournisseurs d\'IA', faire: async () => { try { const d = await api('/api/config?rafraichir=1'); feuille([], h('pre', { class: 'fichier' }, d.texte)); } catch (x) { toast(x.message); } } },
+    { nom: 'Fournisseurs d\'IA', faire: voirFournisseurs },
     { nom: (pref.get('lectureAuto', false) ? '✓ ' : '') + 'Lire les réponses à voix haute automatiquement', faire: basculerLecture },
     { nom: 'Ouvrir la page des aperçus', faire: () => window.open(infos.apercu || '/', '_blank') },
   ]);

@@ -52,6 +52,60 @@ async function chargerCatalogue() {
 }
 setTimeout(chargerCatalogue, 3000);
 setInterval(chargerCatalogue, 10 * 60 * 1000).unref();
+// Clés des fournisseurs : écrites par le serveur directement dans Free Claude Code (page d'administration,
+// via le socket /fcc-lien/admin.sock que seul root peut ouvrir). La clé ne passe jamais par la discussion,
+// ni par le modèle, ni par un fichier ou un journal de l'appli.
+const FCC_ADMIN_SOCK = process.env.FCC_ADMIN_SOCK || '/fcc-lien/admin.sock';
+function fccAdmin(chemin, corps) {
+  return new Promise((resolve, reject) => {
+    const data = corps ? Buffer.from(JSON.stringify(corps)) : null;
+    const rq = http.request({ socketPath: FCC_ADMIN_SOCK, path: chemin, method: data ? 'POST' : 'GET', timeout: 60000,
+      headers: { host: '127.0.0.1:8082', accept: 'application/json', ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}) } }, (r) => {
+      const morceaux = [];
+      r.on('data', c => morceaux.push(c));
+      r.on('end', () => {
+        let d = null; try { d = JSON.parse(Buffer.concat(morceaux).toString('utf8')); } catch {}
+        if (r.statusCode >= 400) return reject(new Error((d && (typeof d.detail === 'string' ? d.detail : JSON.stringify(d.detail))) || 'Free Claude Code a répondu ' + r.statusCode));
+        resolve(d || {});
+      });
+    });
+    rq.on('timeout', () => rq.destroy(new Error('Free Claude Code ne répond pas.')));
+    rq.on('error', (e) => reject(e.code === 'ENOENT' || e.code === 'ECONNREFUSED' ? new Error('Free Claude Code est injoignable pour le moment.') : e));
+    if (data) rq.write(data);
+    rq.end();
+  });
+}
+async function champsCles() {
+  const conf = await fccAdmin('/admin/api/config');
+  const sections = new Map((conf.sections || []).map(x => [x.id, x.label]));
+  return (conf.fields || []).filter(f => f.type === 'api_key_list').map(f => ({
+    key: f.key, label: f.label, section: sections.get(f.section) || f.section || '',
+    cles: (f.value && Array.isArray(f.value.entries)) ? f.value.entries.length : 0,
+    locked: !!f.locked, revision: f.value ? f.value.revision : null, entries: (f.value && f.value.entries) || [],
+  }));
+}
+function enFrancais(m) {
+  m = String(m || '');
+  if (/Duplicate API key/i.test(m)) return 'Cette clé est déjà enregistrée pour ce fournisseur.';
+  if (/key list changed/i.test(m)) return "La liste des clés vient de changer : réessaie.";
+  if (/managed by the process environment/i.test(m)) return 'Cette clé est fixée par le serveur : elle ne peut pas être changée ici.';
+  if (/rejected|invalid|unauthori[sz]ed|401|403/i.test(m)) return 'Le fournisseur a refusé cette clé. Vérifie que tu l\'as copiée en entier. (' + m + ')';
+  return m;
+}
+async function ajouterCle(key, valeur) {
+  const champ = (await champsCles()).find(c => c.key === key);
+  if (!champ) throw new Error('Fournisseur inconnu dans Free Claude Code.');
+  if (champ.locked) throw new Error('Cette clé est fixée ailleurs (variable du serveur) : elle ne peut pas être changée ici.');
+  const entries = [{ value: valeur }, ...champ.entries.map((_, i) => ({ retain: i }))];
+  const r = await fccAdmin('/admin/api/config/apply', { values: { [key]: { revision: champ.revision, entries } } });
+  if (!r.applied) {
+    const errs = [...(r.credential_row_errors || []).map(e => e.message), ...(r.credential_checks || []).filter(c => c.status === 'invalid' || c.status === 'rejected').map(c => c.message), ...(r.errors || [])].filter(Boolean);
+    throw new Error(errs.length ? [...new Set(errs.map(enFrancais))].join(' ; ') : "Free Claude Code n'a pas accepté la clé.");
+  }
+  const doute = (r.credential_checks || []).find(c => c.status === 'unverified');
+  return { label: champ.label, avertissement: doute ? "Clé enregistrée, mais Free Claude Code n'a pas pu la vérifier tout de suite." + (doute.message ? ' (' + doute.message + ')' : '') : '' };
+}
+
 function fournisseursInstalles() { return [...new Set(catalogue.modeles.map(m => fournisseurDe(m.ref)))]; }
 function chaineSecours() {
   const inst = new Set(fournisseursInstalles());
@@ -228,7 +282,7 @@ function systemPrompt(project) {
     "Ne mets jamais de mot de passe, de clé API ni de jeton dans un fichier ou une réponse.",
     "Avant de supprimer des fichiers ou de faire un gros changement, explique ce que tu vas faire et attends son accord dans le message suivant.",
     "La marque est « elproduktor ». N'écris jamais son vrai nom.",
-    "Pour savoir quels fournisseurs d'IA (modèles) sont installés et dans quel ordre l'appli les utilise, lance la commande « fournisseurs-ia » (« fournisseurs-ia --rafraichir » pour relire tout de suite). Pour en ajouter un, il met sa clé dans Free Claude Code depuis le bureau ; tu ne dois jamais voir, demander ni écrire de clé. Ensuite l'appli l'utilise toute seule. Il peut aussi voir la liste dans le menu « ⋯ » > « Fournisseurs d'IA ».",
+    "Pour savoir quels fournisseurs d'IA (modèles) sont installés et dans quel ordre l'appli les utilise, lance la commande « fournisseurs-ia » (« fournisseurs-ia --rafraichir » pour relire tout de suite). Pour en ajouter un, c'est TOI qui t'en occupes : donne-lui le lien [Ajouter une clé <Nom>](#/cle/<NOM_API_KEY>) (la commande « fournisseurs-ia » liste les liens exacts ; [Ajouter une clé](#/cle) laisse choisir). Le lien ouvre un formulaire protégé de l'appli : il y colle sa clé, le serveur l'écrit directement dans Free Claude Code et la vérifie, sans qu'elle passe par toi. Tu ne dois jamais lui demander de coller une clé dans la discussion, ni en voir, en lire ou en écrire une. S'il en colle une quand même dans la discussion, ne la répète pas et conseille-lui de la remplacer. Ensuite lance « fournisseurs-ia --rafraichir » pour confirmer : le fournisseur entre tout seul dans l'ordre de secours, sans réglage dans Coolify. Il peut aussi voir la liste dans le menu « ⋯ » > « Fournisseurs d'IA ».",
     "Ton propre code (celui de l'appli Claude VPS) est dans le projet « Claude VPS (moi) ». C'est toi : tu peux t'améliorer. S'il te demande de modifier l'appli ou toi-même et que tu n'es pas dans ce projet, dis-lui d'ouvrir le projet « Claude VPS (moi) » et de te le redemander là.",
     ...(project === PROJET_MOI ? [
       "TU ES DANS TON PROPRE CODE : ce projet est l'appli Claude VPS elle-même (celle qu'il utilise en ce moment). server.js est le serveur (Node, sans dépendances : discussions, fichiers, aperçus, mise en ligne, ta consigne systemPrompt). public/ est l'interface (app.js, style.css, index.html, sw.js). Ne dis jamais que ce n'est pas toi qui l'as développée : c'est ton code, tu peux le modifier.",
@@ -337,7 +391,7 @@ function noterLimite(err, modele) {
 function estLimite(modele) { const t = limites.get(modele); return !!t && t > Date.now(); }
 function heureLocale(t) { return new Date(t).toLocaleTimeString('fr-BE', { hour: '2-digit', minute: '2-digit', timeZone: process.env.TZ || 'Europe/Brussels' }); }
 
-function resumeIA() {
+function resumeIA(cles) {
   const inst = fournisseursInstalles();
   const lignes = [];
   if (!inst.length) lignes.push(`Liste des fournisseurs pas encore lue dans Free Claude Code${catalogue.erreur ? ' (' + catalogue.erreur + ')' : ''}.`);
@@ -352,7 +406,11 @@ function resumeIA() {
   lignes.push('Modèle pour les photos : ' + (modeleImages() || 'aucun'));
   const pleins = [...limites.entries()].filter(([, t]) => t > Date.now());
   lignes.push(pleins.length ? 'À leur limite en ce moment : ' + pleins.map(([m, t]) => `${m} (revient vers ${heureLocale(t)})`).join(', ') : 'Aucun fournisseur à sa limite en ce moment.');
-  lignes.push('', "Ajouter un fournisseur : sa clé se met dans Free Claude Code, depuis le bureau (Bureau Claude, page d'administration de FCC). Ensuite l'appli le voit et l'utilise toute seule (dans les 10 minutes).");
+  if (cles && cles.length) {
+    lignes.push('', 'Fournisseurs possibles (✓ = clé déjà mise) et lien pour ajouter une clé :');
+    for (const c of cles) lignes.push(`- ${c.cles ? '✓' : '✗'} ${c.label}${c.section && c.section !== c.label ? ' (' + c.section + ')' : ''} : [Ajouter une clé ${c.label}](#/cle/${c.key})${c.locked ? ' (fixée par le serveur, pas modifiable)' : ''}`);
+  }
+  lignes.push('', "Ajouter un fournisseur : donne-lui le lien « Ajouter une clé » ci-dessus (ou [Ajouter une clé](#/cle)). Il colle sa clé dans un formulaire protégé de l'appli, qui l'écrit directement dans Free Claude Code : tu ne la vois jamais. Ensuite le fournisseur entre tout seul dans l'ordre de secours (vérifie avec « fournisseurs-ia --rafraichir »).");
   return lignes.join('\n');
 }
 
@@ -682,8 +740,9 @@ async function api(req, res, url) {
   // Pour Claude lui-même (commande fournisseurs-ia), seulement depuis l'intérieur du conteneur.
   if (p === '/api/interne/ia' && !req.headers['x-forwarded-for'] && /^(::ffff:)?127\.0\.0\.1$|^::1$/.test(req.socket.remoteAddress || '')) {
     if (url.searchParams.get('rafraichir')) await chargerCatalogue();
+    const cles = await champsCles().catch(() => null);
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
-    return res.end(resumeIA() + '\n');
+    return res.end(resumeIA(cles) + '\n');
   }
   if (!isAuthed(req)) return send(res, 401, { error: 'Connexion nécessaire.' });
   if (req.method === 'POST') {
@@ -700,6 +759,28 @@ async function api(req, res, url) {
     if (url.searchParams.get('rafraichir')) await chargerCatalogue();
     return send(res, 200, { texte: resumeIA(), fournisseurs: fournisseursInstalles(), chaine: chaineSecours(), modeleImages: modeleImages(),
       limites: Object.fromEntries([...limites.entries()].filter(([, t]) => t > Date.now())) });
+  }
+  if (p === '/api/fournisseurs/liste' && req.method === 'GET') {
+    try {
+      const cles = await champsCles();
+      return send(res, 200, { fournisseurs: cles.map(({ key, label, section, cles: n, locked }) => ({ key, label, section, cles: n, locked })) });
+    } catch (e) { return send(res, 502, { error: e.message }); }
+  }
+  if (p === '/api/fournisseurs/cle' && req.method === 'POST') {
+    const body = await readBody(req, 20000).catch(() => ({}));
+    const key = String(body.key || '');
+    const valeur = String(body.valeur || '').trim();
+    if (!/^[A-Z0-9_]{3,80}$/.test(key)) return send(res, 400, { error: 'Choisis un fournisseur.' });
+    if (!valeur || valeur.length > 4000 || /\s/.test(valeur)) return send(res, 400, { error: 'Colle la clé (sans espace).' });
+    try {
+      const r = await ajouterCle(key, valeur);
+      await chargerCatalogue();
+      const inst = fournisseursInstalles();
+      return send(res, 200, { ok: true, message: `Clé ${r.label} ajoutée dans Free Claude Code.` + (r.avertissement ? ' ' + r.avertissement : ''), fournisseurs: inst.length, chaine: chaineSecours().map(nomCourt) });
+    } catch (e) {
+      console.error('[mobile] ajout de clé refusé pour ' + key); // jamais la clé elle-même
+      return send(res, 400, { error: enFrancais(e.message) });
+    }
   }
   if (p === '/api/projects' && req.method === 'GET') {
     const list = [];

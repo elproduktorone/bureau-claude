@@ -136,7 +136,7 @@ img.dans-texte { max-width: 100%; border-radius: 12px; border: 1px solid var(--b
 .pied-btn { background: none; color: var(--doux); font-size: 16px; padding: 4px 8px; border-radius: 8px; }
 .pied-btn:active, .pied-btn.actif { background: var(--carte); color: var(--accent2); }
 
-.feuille-texte { padding: 6px 4px 8px; color: var(--texte); }
+.feuille-texte { padding: 6px 4px 8px; color: var(--texte); white-space: pre-line; }
 .feuille .boite button.fort { background: var(--accent); color: #1b1410; font-weight: 600; text-align: center; }
 .toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 90px); transform: translateX(-50%); background: var(--carte2); color: var(--texte);
   padding: 10px 16px; border-radius: 12px; z-index: 30; box-shadow: 0 6px 20px rgba(0,0,0,.4); transition: opacity .4s; max-width: 90vw; text-align: center; }
@@ -150,3 +150,13 @@ img.dans-texte { max-width: 100%; border-radius: 12px; border: 1px solid var(--b
 .carte-fichier { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: var(--carte2); border-radius: 12px; padding: 10px 12px; margin: 6px 0; }
 .carte-fichier .cf-nom { flex: 1 1 100%; color: var(--texte); text-decoration: none; font-weight: 600; word-break: break-all; }
 .carte-fichier .cf-btn { background: var(--carte); color: var(--accent2, #f3b48a); border-radius: 10px; padding: 7px 12px; text-decoration: none; font-size: 14px; }
+/* Ajouter une clé de fournisseur */
+.feuille-titre { font-weight: 600; font-size: 1.05rem; padding: 6px 4px 0; }
+.feuille .champ { width: 100%; box-sizing: border-box; background: var(--carte2); color: var(--texte); border: 1px solid transparent; border-radius: 12px; padding: 13px 12px; font: inherit; }
+.feuille .champ:focus { outline: none; border-color: var(--accent); }
+.feuille .case { display: flex; align-items: center; gap: 8px; padding: 2px 4px; color: var(--texte); }
+.cle-message { padding: 0 4px; min-height: 1.2em; white-space: pre-wrap; }
+.feuille .boite button:disabled { opacity: .6; }
+a.lien-cle { display: inline-block; padding: 6px 12px; margin: 2px 0; border-radius: 10px; background: var(--carte2); text-decoration: none; }
+.feuille .case input { width: auto; flex: 0 0 auto; margin: 0; padding: 0; }
+.feuille .case { justify-content: flex-start; }
