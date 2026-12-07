@@ -44,4 +44,6 @@ done
 chown 1001:1000 /data/claude/.gitconfig
 chown 1000:1000 /data/git/.gitconfig
 
-exec node /app/server.js
+# Le gardien lance l'appli, la surveille et gère ses mises à jour (avec sauvegarde).
+mkdir -p /data/app && chown root:root /data/app && chmod 755 /data/app
+exec node /usr/local/lib/claude-vps/gardien.js

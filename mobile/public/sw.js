@@ -1,5 +1,5 @@
 // Garde l'appli elle-même sur le téléphone (ouverture rapide). Les données passent toujours par le serveur.
-const CACHE = 'claude-vps-v6';
+const CACHE = 'claude-vps-v7';
 const FICHIERS = ['/', '/index.html', '/app.js', '/style.css', '/manifest.webmanifest', '/icone-192.png', '/icone-512.png', '/icone-180.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FICHIERS)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(k => Promise.all(k.filter(n => n !== CACHE).map(n => caches.delete(n)))).then(() => self.clients.claim())); });

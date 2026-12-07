@@ -64,3 +64,13 @@ le relais qui envoie Claude vers d'autres fournisseurs (NVIDIA, Gemini, Kilo, LL
 ## Mettre à jour
 Changer `FCC_VERSION` dans `fcc/Dockerfile` pour Free Claude Code, puis Redeploy.
 Un Redeploy récupère aussi la dernière version de l'appli Claude.
+
+### Claude VPS se met à jour lui-même
+- Le projet « Claude VPS (moi) » contient une copie de son code (`server.js` et `public/`). Claude VPS sait que c'est lui.
+- `mise-a-jour-moi` demande l'installation. Le gardien (`mobile/gardien/gardien.js`, hors de portée de Claude) attend la fin
+  de la réponse, vérifie le code, garde la version d'avant dans `/data/app/sauvegarde`, redémarre l'appli et contrôle
+  qu'elle répond et tient une minute. Sinon il remet la sauvegarde tout seul (les changements restent dans le projet).
+- `revenir-version-precedente` remet la sauvegarde. Si l'appli plante 3 fois en 2 minutes, le gardien la remet aussi.
+- Un Redeploy Coolify installe la version de GitHub ; si Claude VPS avait changé son code, ses changements sont gardés
+  dans `/data/app/modifs-de-claude` pour être repris dans le dépôt.
+

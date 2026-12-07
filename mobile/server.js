@@ -28,6 +28,8 @@ const APERCU_URL = `https://apercu.${BASE}`;
 const DEV_URL = `https://dev.${BASE}`;
 const DEV_PORT = Number(process.env.DEV_PORT || 3000);
 const MODELE_IMAGES = process.env.MODELE_IMAGES || '';
+const PROJET_MOI = 'Claude VPS (moi)';
+const RESULTAT_MAJ = process.env.RESULTAT_MAJ || path.join(DATA, 'app', 'resultat.json');
 // Chaîne de secours : quand un fournisseur est à sa limite (erreur 429), l'appli passe au suivant.
 // Liste « fournisseur/modèle » séparée par des virgules, modifiable dans Coolify (MODELES_SECOURS).
 const MODELES_SECOURS = String(process.env.MODELES_SECOURS || '').split(/[,\n]+/).map(s => s.trim()).filter(Boolean);
@@ -184,6 +186,12 @@ function systemPrompt(project) {
     "Ne mets jamais de mot de passe, de clé API ni de jeton dans un fichier ou une réponse.",
     "Avant de supprimer des fichiers ou de faire un gros changement, explique ce que tu vas faire et attends son accord dans le message suivant.",
     "La marque est « elproduktor ». N'écris jamais son vrai nom.",
+    "Ton propre code (celui de l'appli Claude VPS) est dans le projet « Claude VPS (moi) ». C'est toi : tu peux t'améliorer. S'il te demande de modifier l'appli ou toi-même et que tu n'es pas dans ce projet, dis-lui d'ouvrir le projet « Claude VPS (moi) » et de te le redemander là.",
+    ...(project === PROJET_MOI ? [
+      "TU ES DANS TON PROPRE CODE : ce projet est l'appli Claude VPS elle-même (celle qu'il utilise en ce moment). server.js est le serveur (Node, sans dépendances : discussions, fichiers, aperçus, mise en ligne, ta consigne systemPrompt). public/ est l'interface (app.js, style.css, index.html, sw.js). Ne dis jamais que ce n'est pas toi qui l'as développée : c'est ton code, tu peux le modifier.",
+      "Méthode : lis le code concerné, fais des changements petits et prudents, vérifie avec « node --check server.js » (et les fichiers de public/ modifiés). Si tu changes l'interface, augmente le numéro CACHE dans public/sw.js. Puis lance « mise-a-jour-moi » : un gardien garde une sauvegarde, installe à la fin de ta réponse, redémarre l'appli quelques secondes et remet tout seul la version d'avant si la nouvelle ne marche pas.",
+      "Pour revenir à la version d'avant : « revenir-version-precedente ». Le résultat de la dernière mise à jour est dans .resultat-mise-a-jour.txt. Ne mets jamais de secret dans le code. Le gardien, le Dockerfile et Free Claude Code ne sont pas modifiables d'ici.",
+    ] : []),
   ].join('\n');
 }
 const SETTINGS = JSON.stringify({
@@ -611,7 +619,10 @@ async function api(req, res, url) {
     if (origin && new URL(origin).host !== req.headers.host) return send(res, 403, { error: 'Origine refusée.' });
   }
 
-  if (p === '/api/me') return send(res, 200, { ok: true, apercu: APERCU_URL, dev: DEV_URL, github: !!GITHUB_TOKEN });
+  if (p === '/api/me') {
+    let maj = null; try { maj = JSON.parse(fs.readFileSync(RESULTAT_MAJ, 'utf8')); } catch {}
+    return send(res, 200, { ok: true, apercu: APERCU_URL, dev: DEV_URL, github: !!GITHUB_TOKEN, maj });
+  }
 
   if (p === '/api/projects' && req.method === 'GET') {
     const list = [];
