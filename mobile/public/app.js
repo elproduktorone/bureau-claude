@@ -185,6 +185,7 @@ function menuGeneral() {
   feuille([
     { nom: (pref.get('lectureAuto', false) ? '✓ ' : '') + 'Lire les réponses à voix haute automatiquement', faire: basculerLecture },
     { nom: 'Ouvrir la page des aperçus', faire: () => window.open(infos.apercu || '/', '_blank') },
+    { nom: 'Fournisseurs d\'IA', faire: async () => { try { const d = await api('/api/config?rafraichir=1'); feuille([], h('pre', { class: 'fichier' }, d.texte)); } catch (x) { toast(x.message); } } },
     { nom: 'Se déconnecter', danger: true, faire: async () => { await api('/api/logout', {}); afficherConnexion(); } },
   ]);
 }
@@ -236,6 +237,7 @@ function supprimerProjet(projet) {
 function menuProjet(projet) {
   return () => feuille([
     { nom: 'Supprimer ce projet', danger: true, faire: () => supprimerProjet(projet) },
+    { nom: 'Fournisseurs d\'IA', faire: async () => { try { const d = await api('/api/config?rafraichir=1'); feuille([], h('pre', { class: 'fichier' }, d.texte)); } catch (x) { toast(x.message); } } },
     { nom: (pref.get('lectureAuto', false) ? '✓ ' : '') + 'Lire les réponses à voix haute automatiquement', faire: basculerLecture },
     { nom: 'Ouvrir la page des aperçus', faire: () => window.open(infos.apercu || '/', '_blank') },
   ]);
