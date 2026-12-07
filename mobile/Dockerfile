@@ -20,7 +20,9 @@ WORKDIR /app
 COPY server.js entrypoint.sh ./
 COPY public ./public
 COPY bin/ /usr/local/bin/
-RUN chmod +x /app/entrypoint.sh /usr/local/bin/apercu-lancer /usr/local/bin/apercu-arreter /usr/local/bin/capture
+# Le gardien est hors de /app : Claude VPS ne peut pas le modifier.
+COPY gardien/gardien.js /usr/local/lib/claude-vps/gardien.js
+RUN chmod +x /app/entrypoint.sh /usr/local/bin/apercu-lancer /usr/local/bin/apercu-arreter /usr/local/bin/capture /usr/local/bin/mise-a-jour-moi /usr/local/bin/revenir-version-precedente
 
 ENV NODE_ENV=production PORT=8080 TZ=Europe/Brussels
 EXPOSE 8080

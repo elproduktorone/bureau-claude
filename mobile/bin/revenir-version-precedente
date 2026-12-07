@@ -1,0 +1,6 @@
+#!/bin/sh
+# Demande au gardien de remettre la version sauvegardée de Claude VPS.
+M="/projets/Claude VPS (moi)"
+[ -n "$PROJETS_DIR" ] && M="$PROJETS_DIR/Claude VPS (moi)"
+touch "$M/.revenir" || exit 1
+echo "C'est demandé. Le gardien remettra la version précédente dès la fin de ta réponse (l'appli redémarre quelques secondes)."

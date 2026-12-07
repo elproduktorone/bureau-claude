@@ -525,6 +525,11 @@ async function route() {
 }
 async function demarrer() {
   infos = await api('/api/me');
+  // Résultat d'une mise à jour de Claude VPS par lui-même : on le montre une fois.
+  if (infos.maj && infos.maj.quand > pref.get('majVue', 0) && Date.now() - infos.maj.quand < 86400000) {
+    pref.set('majVue', infos.maj.quand);
+    setTimeout(() => feuille([], (infos.maj.ok ? '✅ ' : '⚠️ ') + infos.maj.message), 300);
+  }
   const r = new URLSearchParams(location.search).get('retour');
   if (r) { history.replaceState(null, '', '/' + location.hash); location.href = '/api/passe?r=' + enc(r); return; }
   route();

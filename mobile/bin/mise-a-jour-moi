@@ -1,0 +1,12 @@
+#!/bin/sh
+# Demande au gardien d'installer le code du projet « Claude VPS (moi) » (Claude VPS se met à jour lui-même).
+M="/projets/Claude VPS (moi)"
+[ -n "$PROJETS_DIR" ] && M="$PROJETS_DIR/Claude VPS (moi)"
+cd "$M" 2>/dev/null || { echo "Projet « Claude VPS (moi) » introuvable."; exit 1; }
+for f in server.js $(find public -name '*.js' 2>/dev/null); do
+  node --check "$f" || { echo "Erreur dans $f : corrige-la avant de mettre à jour. Rien n'a changé."; exit 1; }
+done
+touch .appliquer
+echo "C'est demandé. Le gardien installera la mise à jour dès la fin de ta réponse :"
+echo "il garde une sauvegarde, redémarre l'appli (quelques secondes) et remet la version d'avant si la nouvelle ne marche pas."
+echo "Résultat ensuite dans .resultat-mise-a-jour.txt. Dis-le-lui simplement."
