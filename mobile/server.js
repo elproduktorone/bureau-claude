@@ -33,6 +33,45 @@ const RESULTAT_MAJ = process.env.RESULTAT_MAJ || path.join(DATA, 'app', 'resulta
 // Chaîne de secours : quand un fournisseur est à sa limite (erreur 429), l'appli passe au suivant.
 // Liste « fournisseur/modèle » séparée par des virgules, modifiable dans Coolify (MODELES_SECOURS).
 const MODELES_SECOURS = String(process.env.MODELES_SECOURS || '').split(/[,\n]+/).map(s => s.trim()).filter(Boolean);
+
+// Fournisseurs vraiment installés dans Free Claude Code (ceux qui ont une clé) : lus dans son catalogue
+// (/v1/models). Un fournisseur ajouté dans FCC entre tout seul dans la chaîne de secours.
+const catalogue = { at: 0, modeles: [], erreur: null };
+async function chargerCatalogue() {
+  let token = '';
+  try { token = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch {}
+  try {
+    const r = await fetch(`${FCC_URL}/v1/models?view=messages&limit=1000`, { headers: { Authorization: `Bearer ${token || 'freecc'}`, 'x-api-key': token || 'freecc' }, signal: AbortSignal.timeout(15000) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    const modeles = (d.data || []).map(m => ({ ref: m.provider_model_ref || m.id, images: (m.input_modalities || []).includes('image') }))
+      .filter(m => m.ref && m.ref.includes('/'));
+    if (modeles.length) { catalogue.modeles = modeles; catalogue.erreur = null; }
+  } catch (e) { catalogue.erreur = e.message; }
+  catalogue.at = Date.now();
+}
+setTimeout(chargerCatalogue, 3000);
+setInterval(chargerCatalogue, 10 * 60 * 1000).unref();
+function fournisseursInstalles() { return [...new Set(catalogue.modeles.map(m => fournisseurDe(m.ref)))]; }
+function chaineSecours() {
+  const inst = new Set(fournisseursInstalles());
+  if (!inst.size) return MODELES_SECOURS;
+  const liste = MODELES_SECOURS.filter(m => inst.has(fournisseurDe(m)));
+  const dejà = new Set(liste.map(fournisseurDe));
+  for (const f of inst) {
+    if (dejà.has(f)) continue;
+    const du = catalogue.modeles.filter(m => fournisseurDe(m.ref) === f);
+    const choix = du.find(m => /free|gratuit/i.test(m.ref)) || du[0];
+    if (choix) { liste.push(choix.ref); dejà.add(f); }
+  }
+  return liste;
+}
+function modeleImages() {
+  const inst = new Set(fournisseursInstalles());
+  if (MODELE_IMAGES && (!inst.size || inst.has(fournisseurDe(MODELE_IMAGES)))) return MODELE_IMAGES;
+  const m = catalogue.modeles.find(x => x.images && !estLimite(x.ref));
+  return m ? m.ref : MODELE_IMAGES;
+}
 const GITHUB_OWNER = process.env.GITHUB_OWNER || 'elproduktorone';
 const CLAUDE_UID = Number(process.env.CLAUDE_UID ?? 1001);
 const SHARED_UID = Number(process.env.SHARED_UID ?? 1000);
@@ -189,6 +228,7 @@ function systemPrompt(project) {
     "Ne mets jamais de mot de passe, de clé API ni de jeton dans un fichier ou une réponse.",
     "Avant de supprimer des fichiers ou de faire un gros changement, explique ce que tu vas faire et attends son accord dans le message suivant.",
     "La marque est « elproduktor ». N'écris jamais son vrai nom.",
+    "Pour savoir quels fournisseurs d'IA (modèles) sont installés et dans quel ordre l'appli les utilise, lance la commande « fournisseurs-ia » (« fournisseurs-ia --rafraichir » pour relire tout de suite). Pour en ajouter un, il met sa clé dans Free Claude Code depuis le bureau ; tu ne dois jamais voir, demander ni écrire de clé. Ensuite l'appli l'utilise toute seule. Il peut aussi voir la liste dans le menu « ⋯ » > « Fournisseurs d'IA ».",
     "Ton propre code (celui de l'appli Claude VPS) est dans le projet « Claude VPS (moi) ». C'est toi : tu peux t'améliorer. S'il te demande de modifier l'appli ou toi-même et que tu n'es pas dans ce projet, dis-lui d'ouvrir le projet « Claude VPS (moi) » et de te le redemander là.",
     ...(project === PROJET_MOI ? [
       "TU ES DANS TON PROPRE CODE : ce projet est l'appli Claude VPS elle-même (celle qu'il utilise en ce moment). server.js est le serveur (Node, sans dépendances : discussions, fichiers, aperçus, mise en ligne, ta consigne systemPrompt). public/ est l'interface (app.js, style.css, index.html, sw.js). Ne dis jamais que ce n'est pas toi qui l'as développée : c'est ton code, tu peux le modifier.",
@@ -261,6 +301,7 @@ const API_ERROR = /API Error|server-side issue|inference gateway|\b5\d\d\b|overl
 
 // ---------- limites des fournisseurs (429) ----------
 const RATE_ERROR = /\b429\b|rate.?limit|quota|RESOURCE_EXHAUSTED|too many requests|free-models-per-day/i;
+const CLE_ERROR = /api.?key|not configured|no credentials|unauthori[sz]ed|\b401\b|\b403\b|invalid.{0,20}key/i;
 const limites = new Map(); // « fournisseur/modèle » -> heure (ms) où la limite est levée
 const NOMS_FOURNISSEURS = { openrouter: 'open_router', open_router: 'open_router', nvidia: 'nvidia_nim', nvidia_nim: 'nvidia_nim', nim: 'nvidia_nim',
   gemini: 'gemini', google: 'gemini', groq: 'groq', kilo: 'kilo', llm7: 'llm7', mistral: 'mistral', cerebras: 'cerebras', deepseek: 'deepseek' };
@@ -289,12 +330,31 @@ function noterLimite(err, modele) {
   const four = m ? (NOMS_FOURNISSEURS[m[1].toLowerCase()] || m[1].toLowerCase()) : (modele ? fournisseurDe(modele) : null);
   const touches = new Set();
   if (modele) touches.add(modele);
-  if (four) for (const x of [...MODELES_SECOURS, MODELE_IMAGES]) if (x && fournisseurDe(x) === four) touches.add(x);
+  if (four) for (const x of [...chaineSecours(), modeleImages()]) if (x && fournisseurDe(x) === four) touches.add(x);
   for (const x of touches) limites.set(x, Math.max(limites.get(x) || 0, fin));
   return { fin, four };
 }
 function estLimite(modele) { const t = limites.get(modele); return !!t && t > Date.now(); }
 function heureLocale(t) { return new Date(t).toLocaleTimeString('fr-BE', { hour: '2-digit', minute: '2-digit', timeZone: process.env.TZ || 'Europe/Brussels' }); }
+
+function resumeIA() {
+  const inst = fournisseursInstalles();
+  const lignes = [];
+  if (!inst.length) lignes.push(`Liste des fournisseurs pas encore lue dans Free Claude Code${catalogue.erreur ? ' (' + catalogue.erreur + ')' : ''}.`);
+  else {
+    lignes.push(`Fournisseurs d'IA installés dans Free Claude Code (${inst.length}) :`);
+    for (const f of inst) {
+      const ms = catalogue.modeles.filter(m => fournisseurDe(m.ref) === f);
+      lignes.push(`- ${nomCourt(f + '/x')} (${f}) : ${ms.length} modèle(s), par exemple ${ms.slice(0, 3).map(m => m.ref).join(', ')}`);
+    }
+  }
+  lignes.push('', 'Ordre de secours quand un fournisseur est plein : ' + chaineSecours().map(m => `${nomCourt(m)} (${m})`).join(' > '));
+  lignes.push('Modèle pour les photos : ' + (modeleImages() || 'aucun'));
+  const pleins = [...limites.entries()].filter(([, t]) => t > Date.now());
+  lignes.push(pleins.length ? 'À leur limite en ce moment : ' + pleins.map(([m, t]) => `${m} (revient vers ${heureLocale(t)})`).join(', ') : 'Aucun fournisseur à sa limite en ce moment.');
+  lignes.push('', "Ajouter un fournisseur : sa clé se met dans Free Claude Code, depuis le bureau (Bureau Claude, page d'administration de FCC). Ensuite l'appli le voit et l'utilise toute seule (dans les 10 minutes).");
+  return lignes.join('\n');
+}
 
 function transcript(conv, project, max = 14000) {
   const lines = [];
@@ -334,15 +394,16 @@ async function startJob(project, conv, text, attachments) {
   }
 
   // Modèle de départ : celui qui a marché la dernière fois, sauf s'il est à sa limite.
-  let depart = conv.modele || (conv.vision ? MODELE_IMAGES : null) || null;
-  if (MODELE_IMAGES && content.some(c => c.type === 'image') && !estLimite(MODELE_IMAGES)) depart = MODELE_IMAGES;
-  if (depart && estLimite(depart)) depart = MODELES_SECOURS.find(m => !estLimite(m) && m !== depart) || depart;
+  const IMG = modeleImages();
+  let depart = conv.modele || (conv.vision ? IMG : null) || null;
+  if (IMG && content.some(c => c.type === 'image') && !estLimite(IMG)) depart = IMG;
+  if (depart && estLimite(depart)) depart = chaineSecours().find(m => !estLimite(m) && m !== depart) || depart;
   const avecFil = (userContent, raison) => {
     const fil = transcript(conv, project);
     const intro = fil ? `Voici notre discussion jusqu'ici (${raison}) :\n\n${fil}\n\n---\nSon nouveau message :\n` : '';
     return userContent.map(c => c.type === 'text' ? { type: 'text', text: intro + c.text } : c);
   };
-  if (depart !== (conv.modele || (conv.vision ? MODELE_IMAGES : null) || null) && conv.sessionId) {
+  if (depart !== (conv.modele || (conv.vision ? IMG : null) || null) && conv.sessionId) {
     conv.sessionId = null;
     content = avecFil(content, 'reprise avec un autre modèle');
   }
@@ -424,14 +485,16 @@ async function startJob(project, conv, text, attachments) {
       }
       // Fournisseur à sa limite (429) : on passe au modèle suivant de la chaîne de secours.
       const errTexte = (resultErr || '') + '\n' + allText;
-      if (!job.stopped && (resultErr || code !== 0) && RATE_ERROR.test(errTexte)) {
-        const { fin } = noterLimite(errTexte, modele);
-        const suivant = MODELES_SECOURS.find(m => !estLimite(m) && !job.essais.has(m));
+      const sansCle = !!modele && CLE_ERROR.test(errTexte) && !RATE_ERROR.test(errTexte);
+      if (!job.stopped && (resultErr || code !== 0) && (RATE_ERROR.test(errTexte) || sansCle)) {
+        // Fournisseur sans clé valable : on le saute pendant une heure.
+        const { fin } = sansCle ? (limites.set(modele, Date.now() + 3600000), { fin: Date.now() + 3600000 }) : noterLimite(errTexte, modele);
+        const suivant = chaineSecours().find(m => !estLimite(m) && !job.essais.has(m));
         if (suivant) {
           conv.sessionId = null;
           job.parts = [];
           emit({ type: 'reset' });
-          emit({ type: 'status', text: majuscule(`${nomCourt(modele)} est à sa limite, je continue avec ${nomCourt(suivant)}…`) });
+          emit({ type: 'status', text: majuscule(`${nomCourt(modele)} ${sansCle ? 'ne répond pas' : 'est à sa limite'}, je continue avec ${nomCourt(suivant)}…`) });
           launch(avecFil(userContent, 'reprise avec un autre modèle'), suivant);
           return;
         }
@@ -445,7 +508,7 @@ async function startJob(project, conv, text, attachments) {
           job.parts = [];
           emit({ type: 'reset' });
           emit({ type: 'status', text: `Tous les modèles sont occupés. Nouvel essai dans ${Math.ceil(attente / 1000)} secondes…` });
-          const t = setTimeout(() => { if (!job.stopped) launch(avecFil(userContent, 'reprise après une attente'), MODELES_SECOURS.find(m => !estLimite(m)) || modele); else finish(0); }, attente + 1000);
+          const t = setTimeout(() => { if (!job.stopped) launch(avecFil(userContent, 'reprise après une attente'), chaineSecours().find(m => !estLimite(m)) || modele); else finish(0); }, attente + 1000);
           job.attenteTimer = t;
           closed = false; // finish pourra être rappelé si on arrête pendant l'attente
           return;
@@ -616,6 +679,12 @@ async function api(req, res, url) {
     const t = `${exp}.${sign('passe', exp, target.hostname)}`;
     return redirect(res, `https://${target.hostname}/__passe?t=${t}&r=${encodeURIComponent(target.pathname + target.search)}`);
   }
+  // Pour Claude lui-même (commande fournisseurs-ia), seulement depuis l'intérieur du conteneur.
+  if (p === '/api/interne/ia' && !req.headers['x-forwarded-for'] && /^(::ffff:)?127\.0\.0\.1$|^::1$/.test(req.socket.remoteAddress || '')) {
+    if (url.searchParams.get('rafraichir')) await chargerCatalogue();
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end(resumeIA() + '\n');
+  }
   if (!isAuthed(req)) return send(res, 401, { error: 'Connexion nécessaire.' });
   if (req.method === 'POST') {
     const origin = req.headers.origin;
@@ -627,6 +696,11 @@ async function api(req, res, url) {
     return send(res, 200, { ok: true, apercu: APERCU_URL, dev: DEV_URL, github: !!GITHUB_TOKEN, maj });
   }
 
+  if (p === '/api/config' && req.method === 'GET') {
+    if (url.searchParams.get('rafraichir')) await chargerCatalogue();
+    return send(res, 200, { texte: resumeIA(), fournisseurs: fournisseursInstalles(), chaine: chaineSecours(), modeleImages: modeleImages(),
+      limites: Object.fromEntries([...limites.entries()].filter(([, t]) => t > Date.now())) });
+  }
   if (p === '/api/projects' && req.method === 'GET') {
     const list = [];
     for (const d of await fsp.readdir(PROJETS, { withFileTypes: true })) {
