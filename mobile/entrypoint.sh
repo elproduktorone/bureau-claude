@@ -17,7 +17,16 @@ chown root:root /data /data/conversations /data/.cle-session 2>/dev/null || true
 chmod 711 /data
 chmod 700 /data/conversations
 [ -f /data/.cle-session ] && chmod 600 /data/.cle-session
+# Mémoire de Claude VPS (carnet, compétences, outils) : dans son dossier permanent, gardée après chaque mise à jour.
+mkdir -p /data/claude/memoire/sources /data/claude/memoire/archives /data/claude/.claude/skills /data/claude/outils/bin
+[ -f /data/claude/memoire/lecons.md ] || printf '# Leçons de Claude VPS\n\nUne leçon par ligne, qui commence par « - ». Relu au début de chaque discussion.\n\n' > /data/claude/memoire/lecons.md
+[ -f /data/claude/memoire/preferences.md ] || printf "# Préférences d'elproduktor\n\nUne préférence par ligne, qui commence par « - ». Relu au début de chaque discussion.\n\n" > /data/claude/memoire/preferences.md
 chown -R 1001:1000 /data/claude
+# Environnement Python à lui (pip install y range ses programmes). Recréé s'il manque ou s'il est cassé.
+if ! /data/claude/outils/venv/bin/python -c 'import sys' 2>/dev/null; then
+  rm -rf /data/claude/outils/venv
+  setpriv --reuid=1001 --regid=1000 --clear-groups env HOME=/data/claude python3 -m venv /data/claude/outils/venv || echo "[mobile] venv impossible"
+fi
 chown -R 1000:1000 /data/git
 
 # Projets : groupe 1000, modifiables par le groupe, nouveaux fichiers dans le même groupe.

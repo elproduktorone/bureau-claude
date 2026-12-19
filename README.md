@@ -77,3 +77,20 @@ Un Redeploy récupère aussi la dernière version de l'appli Claude.
 - Un Redeploy Coolify installe la version de GitHub ; si Claude VPS avait changé son code, ses changements sont gardés
   dans `/data/app/modifs-de-claude` pour être repris dans le dépôt.
 
+
+### Claude VPS apprend et s'améliore
+Les modèles n'apprennent pas tout seuls : c'est l'appli qui lui donne une mémoire, gardée dans `/data/claude` (volume `mobile-data`),
+qui survit aux redémarrages et aux Redeploy.
+- **Carnet** : `memoire/lecons.md` et `memoire/preferences.md`, recopiés par le serveur dans sa consigne à chaque discussion
+  (même avec un modèle gratuit qui ne lit pas les fichiers). Il y écrit avec `retenir "…"` / `retenir --preference "…"`.
+- **Écriture automatique** : un message qui ressemble à une correction (« non », « c'est faux », « je t'ai déjà dit », bouton 👎)
+  lui demande de noter la leçon ; « retiens », « à l'avenir »… lui font noter une préférence. Les outils qui échouent sans
+  leçon notée, et les mises à jour de lui-même annulées par le gardien, lui sont remontrés à la discussion suivante.
+- **Compétences** : `nouvelle-competence <nom> "<quand>"` crée une recette dans `~/.claude/skills/` (lue nativement par Claude Code).
+- **Apprendre avec un document** : `apprendre <fichier ou lien>` extrait le texte d'un PDF (même scanné : images des pages),
+  Word, PowerPoint, OpenDocument, EPUB ou page web, pour qu'il en tire une compétence. Menu ⋯ de la discussion > « 📚 Lui apprendre… ».
+- **Outils permanents** : `pip install` (environnement `~/outils/venv`), `npm install -g` (dans `~/outils`), extensions MCP
+  (`claude mcp add -s user …`). Il demande l'accord avant d'installer depuis internet. `mes-outils` fait l'inventaire.
+- **Ménage de la semaine** : le serveur lui fait regrouper le carnet (copie gardée dans `memoire/archives`, carnet remis si le
+  résultat est vide ou cassé) et il peut proposer UNE amélioration, faite seulement si on répond « Oui, fais-le ».
+- Écran « ⋯ > 🧠 Ce que Claude a appris » : tout voir, ajouter une préférence, effacer une leçon ou une compétence, lancer le ménage.

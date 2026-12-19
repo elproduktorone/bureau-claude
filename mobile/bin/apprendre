@@ -1,0 +1,56 @@
+#!/bin/sh
+# apprendre <fichier ou lien> : extrait le texte d'un document (PDF, Word, PowerPoint, OpenDocument, EPUB, page web, texte)
+# pour que Claude VPS en tire une compétence. Le texte est rangé dans ~/memoire/sources/.
+EXTRAIRE=/usr/local/lib/claude-vps/extraire-texte.py
+S="${HOME:-/data/claude}/memoire/sources"
+[ $# -ge 1 ] || { echo "Usage : apprendre <fichier (pdf, docx, pptx, odt, epub, html, txt, md)  ou lien https://...>"; exit 1; }
+mkdir -p "$S"
+SRC="$1"; TMP=""
+trap '[ -n "$TMP" ] && rm -rf "$TMP"' EXIT
+case "$SRC" in
+  http://*|https://*)
+    TMP=$(mktemp -d)
+    F="$TMP/document"
+    curl -fsSL --max-time 180 --max-filesize 104857600 -A "Mozilla/5.0 (Claude VPS)" -o "$F" "$SRC" || { echo "Téléchargement impossible : $SRC"; exit 1; }
+    NOM=$(basename "${SRC%%[?#]*}"); [ -n "$NOM" ] && [ "$NOM" != "/" ] || NOM="page-web";;
+  *)
+    [ -f "$SRC" ] || { echo "Fichier introuvable : $SRC (donne le chemin depuis le dossier du projet, par exemple fichiers-recus/....pdf)"; exit 1; }
+    F="$SRC"; NOM=$(basename "$SRC");;
+esac
+NOM=$(printf '%s' "$NOM" | sed 's/^[0-9]\{8\}-[0-9]\{6\}-[0-9a-f]\{4\}-//')
+BASE=$(printf '%s' "${NOM%.*}" | tr -c 'A-Za-z0-9_-' '-' | sed 's/--*/-/g; s/^-//; s/-$//' | cut -c1-60)
+[ -n "$BASE" ] || BASE=document
+TXT="$S/$BASE.txt"
+MAGIC=$(head -c 5 "$F" | tr -d '\000')
+PAGES=""
+case "$MAGIC" in
+  %PDF-*)
+    pdftotext -layout -enc UTF-8 "$F" "$TXT" 2>/dev/null || { echo "Ce PDF n'a pas pu être lu (abîmé ou protégé par un mot de passe)."; exit 1; }
+    PAGES=$(pdfinfo "$F" 2>/dev/null | sed -n 's/^Pages: *//p')
+    MOTS=$(wc -w < "$TXT")
+    if [ "${MOTS:-0}" -lt $(( ${PAGES:-1} * 20 )) ]; then
+      # PDF scanné (des photos de pages) : on en fait des images que Claude peut regarder.
+      pdftoppm -r 90 -png -l 12 "$F" "$S/$BASE-page" 2>/dev/null
+      echo "Ce PDF ($PAGES pages) est surtout fait d'images (pages scannées) : très peu de texte lisible."
+      echo "J'ai fait des images des 12 premières pages : $S/$BASE-page-*.png"
+      echo "Regarde-les une par une avec Read pour lire leur contenu, puis crée la compétence."
+      exit 0
+    fi;;
+  PK*) python3 -I "$EXTRAIRE" zip "$F" > "$TXT" || exit 1;;
+  *)
+    if printf '%s' "$NOM" | grep -qi '\.html\?$' || head -c 3000 "$F" | grep -qi '<html\|<!doctype html\|<body'; then
+      python3 -I "$EXTRAIRE" html "$F" > "$TXT" || exit 1
+    elif [ "$(head -c 4000 "$F" | tr -d '\000' | wc -c)" -eq "$(head -c 4000 "$F" | wc -c)" ]; then
+      cp "$F" "$TXT"
+    else
+      echo "Format non reconnu : envoie plutôt un PDF, un Word (.docx), un PowerPoint (.pptx), une page web ou du texte."; exit 1
+    fi;;
+esac
+LIGNES=$(wc -l < "$TXT"); MOTS=$(wc -w < "$TXT")
+echo "Texte extrait : $TXT"
+echo "${PAGES:+$PAGES pages, }$LIGNES lignes, environ $MOTS mots."
+if [ "$LIGNES" -gt 400 ]; then
+  echo "C'est long : lis-le par morceaux avec Read (offset et limit de 400 lignes), en notant l'essentiel au fur et à mesure."
+fi
+echo "Ensuite : nouvelle-competence <nom-court> \"<quand l'utiliser>\", puis écris dans son SKILL.md la recette pour SAVOIR FAIRE (étapes, règles, exemples courts), pas une copie du document."
+echo "Si le texte est une référence utile (moins de 1 Mo), tu peux le copier dans le dossier de la compétence et le citer dans SKILL.md."

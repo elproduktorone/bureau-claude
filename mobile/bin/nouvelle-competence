@@ -1,0 +1,36 @@
+#!/bin/sh
+# nouvelle-competence <nom-court> "<quand l'utiliser>" : crée une recette (compétence) que Claude Code relit tout seul.
+usage() { echo 'Usage : nouvelle-competence <nom-court> "<quand l'"'"'utiliser, en une phrase>"'; exit 1; }
+[ $# -ge 2 ] || usage
+N=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's/à/a/g;s/â/a/g;s/ä/a/g;s/é/e/g;s/è/e/g;s/ê/e/g;s/ë/e/g;s/î/i/g;s/ï/i/g;s/ô/o/g;s/ö/o/g;s/ù/u/g;s/û/u/g;s/ü/u/g;s/ç/c/g' \
+  | tr -c 'a-z0-9-' '-' | sed 's/--*/-/g; s/^-//; s/-$//' | cut -c1-50)
+[ -n "$N" ] || usage
+shift
+DESC=$(printf '%s ' "$@" | tr '\n\r\t"\\' "   '/" | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-500)
+D="${HOME:-/data/claude}/.claude/skills/$N"
+if [ -f "$D/SKILL.md" ]; then echo "La compétence « $N » existe déjà : complète ou corrige $D/SKILL.md"; exit 0; fi
+mkdir -p "$D"
+cat > "$D/SKILL.md" <<FIN
+---
+name: $N
+description: "$DESC"
+---
+
+# $N
+
+## Quand l'utiliser
+$DESC
+
+## Étapes
+1. (à remplir)
+
+## Commandes ou exemples qui marchent
+(à remplir)
+
+## Pièges à éviter
+(à remplir)
+FIN
+echo "Compétence créée : $D/SKILL.md"
+echo "Remplis-la maintenant (étapes, commandes, pièges), en français simple et court."
+echo "Tu peux ajouter des fichiers d'aide dans $D/ (exemples, modèles)."
+echo "Elle sera disponible dans toutes les discussions, dans tous les projets."

@@ -260,8 +260,199 @@ function gitAuthEnv(url) {
 }
 function hideToken(s) { return GITHUB_TOKEN ? String(s).split(GITHUB_TOKEN).join('***') : String(s); }
 
+// ---------- mémoire et apprentissage ----------
+// Claude VPS garde ce qu'il apprend dans son dossier permanent (/data/claude, volume mobile-data) :
+// - memoire/lecons.md et memoire/preferences.md : son carnet, recopié dans sa consigne à chaque discussion ;
+// - .claude/skills/<nom>/SKILL.md : ses compétences (recettes), lues nativement par Claude Code ;
+// - outils/ : ses programmes (pip dans outils/venv, npm -g dans outils), et ~/.claude.json pour les extensions MCP.
+// Tout survit aux redémarrages et aux mises à jour depuis GitHub.
+const MEMOIRE = path.join(CLAUDE_HOME, 'memoire');
+const F_LECONS = path.join(MEMOIRE, 'lecons.md');
+const F_PREFS = path.join(MEMOIRE, 'preferences.md');
+const SKILLS = path.join(CLAUDE_HOME, '.claude', 'skills');
+const OUTILS = path.join(CLAUDE_HOME, 'outils');
+const F_ETAT = path.join(DATA, 'apprentissage.json'); // tenu par le serveur seul
+const CLAUDE_PATH = [path.join(OUTILS, 'venv', 'bin'), path.join(OUTILS, 'bin'), path.join(CLAUDE_HOME, '.local', 'bin'), process.env.PATH].join(':');
+const ENV_OUTILS = { NPM_CONFIG_PREFIX: OUTILS, PIP_DISABLE_PIP_VERSION_CHECK: '1', PYTHONUNBUFFERED: '1' };
+const SECRET_G = /(sk-[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|nvapi-[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_.-]{10,}|[A-Za-z0-9_-]{40,})/g;
+const masquer = t => String(t).replace(SECRET_G, '***');
+
+function lignesDe(f) {
+  try { return fs.readFileSync(f, 'utf8').split('\n').map(l => l.trim()).filter(l => /^- \S/.test(l)).map(l => l.slice(2).trim()); } catch { return []; }
+}
+function lireEtat() { try { return JSON.parse(fs.readFileSync(F_ETAT, 'utf8')); } catch { return { aAnalyser: [] }; } }
+function ecrireEtat(e) {
+  try { fs.writeFileSync(F_ETAT + '.tmp', JSON.stringify(e)); fs.renameSync(F_ETAT + '.tmp', F_ETAT); } catch (x) { console.error('[mobile] apprentissage', x.message); }
+}
+function pourClaude(f) { if (AS_ROOT) { try { fs.chownSync(f, CLAUDE_UID, SHARED_GID); fs.chmodSync(f, 0o664); } catch {} } }
+const ENTETES = {
+  [F_LECONS]: "# Leçons de Claude VPS\n\nUne leçon par ligne, qui commence par « - ». Relu au début de chaque discussion.\n\n",
+  [F_PREFS]: "# Préférences d'elproduktor\n\nUne préférence par ligne, qui commence par « - ». Relu au début de chaque discussion.\n\n",
+};
+function ajouterAuCarnet(f, texte) {
+  texte = String(texte || '').replace(/\s+/g, ' ').trim();
+  if (!texte || texte.length > 400) throw new Error('Une ou deux phrases, 400 caractères au plus.');
+  if (masquer(texte) !== texte) throw new Error('Ça ressemble à une clé ou un mot de passe : refusé.');
+  fs.mkdirSync(MEMOIRE, { recursive: true });
+  if (!fs.existsSync(f)) { fs.writeFileSync(f, ENTETES[f]); pourClaude(f); }
+  if (lignesDe(f).some(l => l.toLowerCase().includes(texte.toLowerCase()))) return;
+  const date = new Date().toLocaleDateString('fr-BE', { timeZone: process.env.TZ || 'Europe/Brussels', day: '2-digit', month: '2-digit', year: 'numeric' });
+  const avant = fs.readFileSync(f, 'utf8');
+  fs.appendFileSync(f, (avant.endsWith('\n') ? '' : '\n') + `- [${date}] ${texte}\n`);
+}
+function retirerDuCarnet(f, texte) {
+  const lignes = fs.readFileSync(f, 'utf8').split('\n');
+  const i = lignes.findIndex(l => l.trim() === '- ' + texte);
+  if (i < 0) return false;
+  lignes.splice(i, 1);
+  fs.writeFileSync(f, lignes.join('\n'));
+  return true;
+}
+function competences() {
+  const out = [];
+  try {
+    for (const d of fs.readdirSync(SKILLS, { withFileTypes: true })) {
+      if (!d.isDirectory() || d.name.startsWith('.')) continue;
+      let description = '';
+      try {
+        const t = fs.readFileSync(path.join(SKILLS, d.name, 'SKILL.md'), 'utf8');
+        const m = /^---\n([\s\S]*?)\n---/.exec(t);
+        const dm = m && /^description:\s*(.*)$/m.exec(m[1]);
+        description = dm ? dm[1].replace(/^["']|["']$/g, '').trim() : '';
+      } catch { continue; }
+      out.push({ nom: d.name, description });
+    }
+  } catch {}
+  return out.sort((a, b) => a.nom.localeCompare(b.nom));
+}
+function extensions() {
+  const r = { mcp: [], python: [], node: [] };
+  try { r.mcp = Object.keys(JSON.parse(fs.readFileSync(path.join(CLAUDE_HOME, '.claude.json'), 'utf8')).mcpServers || {}); } catch {}
+  try {
+    const lib = path.join(OUTILS, 'venv', 'lib');
+    for (const py of fs.readdirSync(lib)) for (const d of fs.readdirSync(path.join(lib, py, 'site-packages'))) {
+      const m = /^(.+?)-[\d.]+[^-]*\.dist-info$/.exec(d);
+      if (m && !/^(pip|setuptools|wheel)$/i.test(m[1])) r.python.push(m[1]);
+    }
+  } catch {}
+  try {
+    const nm = path.join(OUTILS, 'lib', 'node_modules');
+    for (const d of fs.readdirSync(nm)) {
+      if (d.startsWith('@')) { for (const s of fs.readdirSync(path.join(nm, d))) r.node.push(d + '/' + s); } else if (!d.startsWith('.')) r.node.push(d);
+    }
+  } catch {}
+  return r;
+}
+function disqueLibre() { try { const s = fs.statfsSync(DATA); return s.bavail * s.bsize; } catch { return Infinity; } }
+
+// Ce que Claude relit au début de chaque discussion (dans sa consigne).
+function blocMemoire(job) {
+  const prefs = lignesDe(F_PREFS).map(masquer), lecons = lignesDe(F_LECONS).map(masquer), comp = competences();
+  const coupe = (liste, max) => { const out = []; let n = 0; for (const l of [...liste].reverse()) { n += l.length + 3; if (n > max) break; out.unshift('- ' + l); } return out; };
+  const out = ['', '=== TA MÉMOIRE (gardée d\'une discussion à l\'autre) ==='];
+  if (prefs.length) out.push('Ses préférences (respecte-les toujours) :', ...coupe(prefs, 2500));
+  if (lecons.length) out.push('Tes leçons (erreurs à ne pas refaire, méthodes qui marchent) :', ...coupe(lecons, 5000));
+  if (!prefs.length && !lecons.length) out.push('Ton carnet est encore vide : remplis-le au fil des discussions.');
+  if (comp.length) out.push('Tes compétences (recettes écrites par toi, dans ~/.claude/skills ; lis la recette avant une tâche de ce genre) : ' + comp.map(c => c.nom + (c.description ? ' (' + masquer(c.description).slice(0, 120) + ')' : '')).join(' ; '));
+  const etat = lireEtat();
+  const aVoir = (etat.aAnalyser || []).slice(-5);
+  if (aVoir.length) {
+    out.push('Erreurs récentes pas encore analysées (si l\'une t\'apprend quelque chose d\'utile pour la suite, note la leçon avec « retenir » ; sinon ignore-la) :',
+      ...aVoir.map(a => `- [${a.projet}] ${masquer(a.texte)}`));
+    if (job) job.vus = aVoir.map(a => a.quand);
+  }
+  if (disqueLibre() < 1.5e9) out.push('ATTENTION : le disque du serveur est presque plein. N\'installe rien de nouveau ; propose-lui plutôt de faire de la place.');
+  return out.join('\n');
+}
+function aAnalyser(project, texte) {
+  const e = lireEtat();
+  e.aAnalyser = [...(e.aAnalyser || []), { quand: Date.now() + Math.random(), projet: project, texte: String(texte).slice(0, 300) }].slice(-10);
+  ecrireEtat(e);
+}
+// La dernière mise à jour de son propre code a été annulée par le gardien : c'est une leçon à tirer.
+function verifierRetourGardien() {
+  let r = null; try { r = JSON.parse(fs.readFileSync(RESULTAT_MAJ, 'utf8')); } catch { return; }
+  const e = lireEtat();
+  if (!r || !r.quand || r.quand <= (e.majVue || 0)) return;
+  e.majVue = r.quand; ecrireEtat(e);
+  if (!r.ok && !/^Rien|refusée/i.test(r.message || '')) aAnalyser(PROJET_MOI, 'Ta dernière mise à jour de ton propre code a été annulée par le gardien : ' + r.message);
+}
+// Message qui ressemble à une correction de sa part.
+const CORRECTION_DEBUT = /^\s*(👎|non\b|nan\b|pas (ça|comme ça)|faux\b|mauvais)/i;
+const CORRECTION = /c'est (faux|pas (ça|bon|juste|ce que))|tu (t'es|t'est|t es|t est|te) tromp|je t'ai (d[ée]j[àa] )?dit|je te l'ai (d[ée]j[àa] )?dit|(ça|ca) (ne )?(marche|fonctionne) (toujours |encore )?pas|t'as (encore )?oubli|tu as (encore )?oubli|encore (une )?erreur|n'importe quoi|ce n'est pas ce que j'ai demand/i;
+const MEMORISER = /\b(retiens|souviens-toi|rappelle-toi|n'oublie (pas|jamais)|à l'avenir|dorénavant|désormais|la prochaine fois|toujours|jamais)\b/i;
+
+// Bilan de la semaine : ménage du carnet et une proposition d'amélioration (faite seulement s'il dit oui).
+let bilanEnCours = false;
+function claudeSimple(consigne, cwd, timeout = 15 * 60000) {
+  return new Promise((resolve) => {
+    let token = '';
+    try { token = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch {}
+    const env = { PATH: CLAUDE_PATH, HOME: CLAUDE_HOME, LANG: 'fr_FR.UTF-8', TZ: process.env.TZ || 'Europe/Brussels', ...ENV_OUTILS,
+      ANTHROPIC_BASE_URL: FCC_URL, ANTHROPIC_AUTH_TOKEN: token || 'freecc', DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1',
+      DISABLE_ERROR_REPORTING: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', API_TIMEOUT_MS: '600000', CLAUDE_CODE_MAX_RETRIES: '4' };
+    const args = ['-p', '--output-format', 'json', '--permission-mode', 'bypassPermissions', '--settings', SETTINGS];
+    const modele = chaineSecours().find(m => !estLimite(m));
+    if (modele) args.push('--model', modele);
+    const opts = { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] };
+    if (AS_ROOT) { opts.uid = CLAUDE_UID; opts.gid = SHARED_GID; }
+    const proc = spawn('/bin/sh', ['-c', 'umask 002; exec "$0" "$@"', CLAUDE_BIN, ...args], opts);
+    let out = '';
+    const t = setTimeout(() => proc.kill('SIGKILL'), timeout);
+    proc.stdout.on('data', c => { out += c; });
+    proc.stderr.on('data', () => {});
+    proc.stdin.on('error', () => {});
+    proc.stdin.end(consigne);
+    proc.on('close', code => { clearTimeout(t); let d = {}; try { d = JSON.parse(out); } catch {} resolve({ ok: code === 0 && d.type === 'result' && !d.is_error, texte: String(d.result || '') }); });
+    proc.on('error', () => { clearTimeout(t); resolve({ ok: false, texte: '' }); });
+  });
+}
+async function bilan(force) {
+  if (bilanEnCours) return { ok: false, message: 'Le ménage est déjà en cours.' };
+  const etat = lireEtat();
+  if (!force && (Date.now() - (etat.dernierBilan || 0) < 7 * 864e5 || runningCount() > 0)) return { ok: false };
+  if (!force && lignesDe(F_LECONS).length < 3) { etat.dernierBilan = Date.now(); ecrireEtat(etat); return { ok: false }; }
+  bilanEnCours = true;
+  const archives = path.join(MEMOIRE, 'archives');
+  try {
+    fs.mkdirSync(archives, { recursive: true }); pourClaude(archives);
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+    const avant = fs.existsSync(F_LECONS) ? fs.readFileSync(F_LECONS, 'utf8') : ENTETES[F_LECONS];
+    const copie = path.join(archives, `lecons-${stamp}.md`);
+    fs.writeFileSync(copie, avant); pourClaude(copie);
+    for (const old of fs.readdirSync(archives).filter(f => f.startsWith('lecons-')).sort().slice(0, -5)) fs.rmSync(path.join(archives, old), { force: true });
+    const nAvant = lignesDe(F_LECONS).length;
+    const fProp = path.join(MEMOIRE, 'proposition.md');
+    fs.rmSync(fProp, { force: true });
+    const moi = fs.existsSync(path.join(PROJETS, PROJET_MOI)) ? `${PROJETS}/${PROJET_MOI}` : null;
+    const r = await claudeSimple([
+      "Tu es Claude VPS, l'assistant d'elproduktor. C'est ton bilan de la semaine : il ne te parle pas en ce moment. Fais ces deux choses, et rien d'autre :",
+      `1. Fais le ménage dans ton carnet ${F_LECONS} : fusionne les doublons, supprime ce qui est faux, dépassé ou trop précis pour resservir, et reformule en phrases courtes et générales (quoi faire ou ne pas faire, et pourquoi). Garde exactement le format : l'en-tête, puis une leçon par ligne qui commence par « - » (garde la date entre crochets de la leçon la plus récente). ${Math.max(10, Math.min(40, nAvant))} lignes au plus. Ne touche pas à preferences.md.`,
+      `2. Relis tes leçons et tes compétences (~/.claude/skills). Si tu vois UNE amélioration de l'appli Claude VPS qui lui serait vraiment utile${moi ? ` (ton code est dans « ${moi} » : tu peux le lire, mais NE LE MODIFIE PAS)` : ''}, écris-la dans ${fProp} : 2 à 4 phrases simples pour lui, sans jargon, qui disent ce que ça changerait pour lui. Si tu n'as rien de vraiment utile, écris seulement RIEN dans ce fichier.`,
+      'Ne mets jamais de clé ni de mot de passe dans ces fichiers. Termine par une phrase qui résume ce que tu as fait.',
+    ].join('\n'), MEMOIRE);
+    // Contrôle : un carnet vide ou cassé est remplacé par la copie d'avant.
+    const nApres = lignesDe(F_LECONS).length;
+    if (!r.ok || (nAvant > 0 && nApres === 0) || nApres > nAvant + 2) { fs.writeFileSync(F_LECONS, avant); pourClaude(F_LECONS); }
+    let prop = '';
+    try { prop = masquer(fs.readFileSync(fProp, 'utf8').trim()); } catch {}
+    fs.rmSync(fProp, { force: true });
+    const e = lireEtat();
+    e.dernierBilan = Date.now();
+    e.dernierBilanResultat = r.ok ? `Carnet rangé : ${nAvant} → ${lignesDe(F_LECONS).length} leçon(s).` : "Le ménage n'a pas pu se faire (modèle indisponible). Le carnet n'a pas changé.";
+    if (r.ok && prop && !/^RIEN\b/i.test(prop) && prop.length < 2000) e.proposition = { texte: prop, quand: Date.now(), statut: 'nouvelle' };
+    ecrireEtat(e);
+    return { ok: r.ok, message: e.dernierBilanResultat };
+  } catch (x) {
+    console.error('[mobile] bilan', x.message);
+    return { ok: false, message: 'Le ménage a échoué : ' + x.message };
+  } finally { bilanEnCours = false; }
+}
+setTimeout(() => bilan(false), 10 * 60000).unref();
+setInterval(() => bilan(false), 6 * 3600000).unref();
+
 // ---------- Claude Code ----------
-function systemPrompt(project) {
+function systemPrompt(project, job) {
   const p = encPath(project);
   return [
     ...(project === PROJET_MOI ? [
@@ -289,6 +480,12 @@ function systemPrompt(project) {
       "Méthode : lis le code concerné, fais des changements petits et prudents, vérifie avec « node --check server.js » (et les fichiers de public/ modifiés). Si tu changes l'interface, augmente le numéro CACHE dans public/sw.js. Puis lance « mise-a-jour-moi » : un gardien garde une sauvegarde, installe à la fin de ta réponse, redémarre l'appli quelques secondes et remet tout seul la version d'avant si la nouvelle ne marche pas.",
       "Pour revenir à la version d'avant : « revenir-version-precedente ». Le résultat de la dernière mise à jour est dans .resultat-mise-a-jour.txt. Ne mets jamais de secret dans le code. Le gardien, le Dockerfile et Free Claude Code ne sont pas modifiables d'ici.",
     ] : []),
+    "TU T'AMÉLIORES TOUT SEUL. Tu as un carnet que tu relis au début de chaque discussion, dans tous les projets (voir « TA MÉMOIRE » plus bas). Pour y écrire : « retenir \"ta leçon\" » (une phrase courte et générale : quoi faire ou ne pas faire, et pourquoi), ou « retenir --preference \"sa préférence\" ». Note une leçon : (1) quand une commande ou une méthode a échoué et que tu as trouvé ce qui marche ; (2) quand il te corrige ; (3) quand tu découvres une astuce qui resservira. Note une préférence quand il dit « retiens », « souviens-toi », « à l'avenir », « toujours », « jamais »… Pas de doublon, pas de détail qui ne sert qu'une fois, jamais de clé ni de mot de passe. Tu peux corriger ou effacer une leçon fausse dans ~/memoire/lecons.md. Lui peut tout voir et effacer dans le menu « ⋯ » > « Ce que Claude a appris ».",
+    "COMPÉTENCES : quand tu as réussi une tâche difficile ou qui reviendra, écris-en la recette : « nouvelle-competence <nom-court> \"<quand l'utiliser>\" », puis remplis le fichier SKILL.md créé (étapes, commandes qui marchent, pièges), en français simple. Elles sont rangées dans ~/.claude/skills, gardées pour toujours et disponibles dans tous les projets. Avant une tâche, regarde si une de tes compétences correspond et suis sa recette ; améliore-la si tu trouves mieux.",
+    "APPRENDRE AVEC UN DOCUMENT : s'il te donne un document (PDF, Word, PowerPoint, page web, texte) pour que tu apprennes quelque chose, lance « apprendre <fichier ou lien> » : il en extrait le texte. Lis ce texte (par morceaux avec Read s'il est long), puis crée une compétence qui dit comment FAIRE (une recette claire, pas une copie du document). Dis-lui ensuite en deux ou trois phrases ce que tu sais faire maintenant.",
+    "OUTILS QUI RESTENT : tu peux installer des outils qui survivent aux redémarrages : programmes Python avec « pip install » (ton environnement ~/outils/venv est déjà actif), programmes Node avec « npm install -g » (rangés dans ~/outils), extensions MCP avec « claude mcp add -s user <nom> -- <commande> », plugins de Claude Code. AVANT d'installer quoi que ce soit venu d'internet, dis-lui en une phrase quoi, pourquoi et à peu près la taille, puis attends son « oui » dans le message suivant. Le serveur a peu de mémoire : choisis des outils légers, deux extensions MCP au plus, et retire ce qui ne sert plus. Jamais de tunnel ni de logiciel qui ouvre un accès depuis internet. Pas d'apt-get (tu n'as pas les droits) : pour un logiciel du système, dis-lui que c'est une modification du serveur à faire depuis son PC. « mes-outils » liste tout ce que tu as appris et installé.",
+    ...((job && job.consignesTour) || []),
+    blocMemoire(job),
   ].join('\n');
 }
 const SETTINGS = JSON.stringify({
@@ -430,6 +627,12 @@ function transcript(conv, project, max = 14000) {
 
 async function startJob(project, conv, text, attachments) {
   const job = { id: conv.id, project, events: [], listeners: new Set(), done: false, parts: [], proc: null, retried: false, essais: new Set(), attentes: 0 };
+  // Apprentissage : sa correction ou sa préférence du jour devient une consigne pour cette réponse.
+  job.echecs = []; job.outils = new Map(); job.aRetenu = false; job.consignesTour = [];
+  verifierRetourGardien();
+  const debut = String(text || '').slice(0, 600);
+  if (CORRECTION_DEBUT.test(debut) || CORRECTION.test(debut)) job.consignesTour.push("CE TOUR-CI : son message ressemble à une correction. Corrige d'abord, puis note avec « retenir » la leçon à en tirer (ce que tu feras autrement la prochaine fois). Dis-lui en une phrase que tu l'as retenue.");
+  else if (MEMORISER.test(debut)) job.consignesTour.push("CE TOUR-CI : s'il exprime une préférence ou une règle durable (« retiens », « à l'avenir », « toujours », « jamais »…), note-la avec « retenir --preference » et dis-lui en une phrase que c'est retenu.");
   jobs.set(conv.id, job);
   const emit = (ev) => { ev.n = job.events.length + 1; job.events.push(ev); for (const l of job.listeners) l(ev); };
   const addText = (t) => {
@@ -473,14 +676,14 @@ async function startJob(project, conv, text, attachments) {
     let token = '';
     try { token = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch {}
     const env = {
-      PATH: process.env.PATH, HOME: CLAUDE_HOME, LANG: 'fr_FR.UTF-8', TZ: process.env.TZ || 'Europe/Brussels',
+      PATH: CLAUDE_PATH, HOME: CLAUDE_HOME, LANG: 'fr_FR.UTF-8', TZ: process.env.TZ || 'Europe/Brussels', ...ENV_OUTILS,
       ANTHROPIC_BASE_URL: FCC_URL, ANTHROPIC_AUTH_TOKEN: token || 'freecc',
       DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', API_TIMEOUT_MS: '600000', CLAUDE_CODE_MAX_RETRIES: '4',
       PORT: String(DEV_PORT), APERCU_PROJET: project, BASE_DOMAIN: BASE,
     };
     const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-      '--permission-mode', 'bypassPermissions', '--settings', SETTINGS, '--append-system-prompt', systemPrompt(project)];
+      '--permission-mode', 'bypassPermissions', '--settings', SETTINGS, '--append-system-prompt', systemPrompt(project, job)];
     if (modele) args.push('--model', modele);
     const resumed = conv.sessionId;
     if (resumed) args.push('--resume', resumed);
@@ -512,9 +715,18 @@ async function startJob(project, conv, text, attachments) {
             if (b.type === 'text' && b.text && !streamed.has(m.message.id) && !streamed.has('cur')) addText(b.text);
             if (b.type === 'tool_use') {
               const s = toolSummary(b.name, b.input);
+              job.outils.set(b.id, s);
+              if (b.name === 'Bash' && /(^|[;&|]\s*)(retenir|nouvelle-competence)\b/.test(String((b.input || {}).command || ''))) job.aRetenu = true;
               job.parts.push({ t: 'tool', v: s });
               emit({ type: 'tool', text: s });
             }
+          }
+        } else if (m.type === 'user' && m.message && Array.isArray(m.message.content)) {
+          // Outil qui a échoué : gardé pour que Claude en tire une leçon s'il ne l'a pas fait lui-même.
+          for (const c of m.message.content) {
+            if (c.type !== 'tool_result' || !c.is_error) continue;
+            const t = typeof c.content === 'string' ? c.content : (Array.isArray(c.content) ? c.content.map(x => x.text || '').join(' ') : '');
+            if (job.echecs.length < 5) job.echecs.push(`${job.outils.get(c.tool_use_id) || 'Outil'} → ${t.replace(/\s+/g, ' ').slice(0, 200)}`);
           }
         } else if (m.type === 'result') {
           if (m.is_error || (m.subtype && m.subtype !== 'success')) resultErr = String(m.result || m.subtype || 'erreur');
@@ -586,6 +798,11 @@ async function startJob(project, conv, text, attachments) {
       for (const p of job.parts) if (p.t === 'text') p.v = sansTunnel(p.v, project);
       conv.messages.push({ role: 'assistant', parts: job.parts, error, at: Date.now() });
       try { await saveConv(project, conv); } catch (e) { console.error('[mobile] sauvegarde', e.message); }
+      // Apprentissage : les erreurs vues dans le carnet sont traitées ; les échecs non notés sont gardés pour plus tard.
+      if (!error) {
+        if (job.vus && job.vus.length) { const e = lireEtat(); e.aAnalyser = (e.aAnalyser || []).filter(a => !job.vus.includes(a.quand)); ecrireEtat(e); }
+        if (job.echecs.length && !job.aRetenu) aAnalyser(project, job.echecs.slice(-2).join(' | '));
+      }
       if (error) emit({ type: 'error', text: error });
       emit({ type: 'done' });
       setTimeout(() => { if (jobs.get(conv.id) === job) jobs.delete(conv.id); }, 60000);
@@ -686,7 +903,7 @@ function relancerApercu() {
   try { [cwd, cmd] = fs.readFileSync(APERCU_DERNIER, 'utf8').split('\n'); } catch { return false; }
   if (!cwd || !cmd || !(cwd === PROJETS || cwd.startsWith(PROJETS + '/')) || !fs.existsSync(cwd)) return false;
   relanceAt = Date.now();
-  const env = { PATH: process.env.PATH, HOME: CLAUDE_HOME, LANG: 'fr_FR.UTF-8', TZ: process.env.TZ || 'Europe/Brussels', PORT: String(DEV_PORT), BASE_DOMAIN: BASE };
+  const env = { PATH: CLAUDE_PATH, HOME: CLAUDE_HOME, LANG: 'fr_FR.UTF-8', TZ: process.env.TZ || 'Europe/Brussels', ...ENV_OUTILS, PORT: String(DEV_PORT), BASE_DOMAIN: BASE };
   const opts = { cwd, env, stdio: 'ignore', detached: true };
   if (AS_ROOT) { opts.uid = CLAUDE_UID; opts.gid = SHARED_GID; }
   try { const c = spawn('/bin/sh', ['-c', 'umask 002; exec apercu-lancer "$0"', cmd], opts); c.on('error', () => {}); c.unref(); } catch { return false; }
@@ -752,7 +969,8 @@ async function api(req, res, url) {
 
   if (p === '/api/me') {
     let maj = null; try { maj = JSON.parse(fs.readFileSync(RESULTAT_MAJ, 'utf8')); } catch {}
-    return send(res, 200, { ok: true, apercu: APERCU_URL, dev: DEV_URL, github: !!GITHUB_TOKEN, maj });
+    const prop = lireEtat().proposition;
+    return send(res, 200, { ok: true, apercu: APERCU_URL, dev: DEV_URL, github: !!GITHUB_TOKEN, maj, proposition: prop && prop.statut === 'nouvelle' ? prop : null });
   }
 
   if (p === '/api/config' && req.method === 'GET') {
@@ -781,6 +999,52 @@ async function api(req, res, url) {
       console.error('[mobile] ajout de clé refusé pour ' + key); // jamais la clé elle-même
       return send(res, 400, { error: enFrancais(e.message) });
     }
+  }
+  // ---------- « Ce que Claude a appris » ----------
+  if (p === '/api/memoire' && req.method === 'GET') {
+    const e = lireEtat();
+    const du = await run('du', ['-sh', OUTILS]).catch(() => ({ out: '' }));
+    return send(res, 200, { preferences: lignesDe(F_PREFS), lecons: lignesDe(F_LECONS), competences: competences(), extensions: extensions(),
+      taille: (du.out || '').split(/\s/)[0] || '0', aAnalyser: (e.aAnalyser || []).length, proposition: e.proposition || null,
+      dernierBilan: e.dernierBilan || 0, dernierBilanResultat: e.dernierBilanResultat || '', bilanEnCours, moi: !!projectDir(PROJET_MOI) });
+  }
+  if (p === '/api/memoire/ajouter' && req.method === 'POST') {
+    const body = await readBody(req);
+    try { ajouterAuCarnet(body.type === 'preference' ? F_PREFS : F_LECONS, body.texte); } catch (x) { return send(res, 400, { error: x.message }); }
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/memoire/supprimer' && req.method === 'POST') {
+    const body = await readBody(req);
+    if (body.type === 'competence') {
+      const nom = String(body.nom || '');
+      if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(nom) || !fs.existsSync(path.join(SKILLS, nom))) return send(res, 404, { error: 'Compétence introuvable.' });
+      await fsp.rm(path.join(SKILLS, nom), { recursive: true, force: true });
+      return send(res, 200, { ok: true });
+    }
+    const f = body.type === 'preference' ? F_PREFS : F_LECONS;
+    try { if (!retirerDuCarnet(f, String(body.texte || ''))) return send(res, 404, { error: 'Déjà effacé.' }); } catch { return send(res, 404, { error: 'Carnet introuvable.' }); }
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/memoire/bilan' && req.method === 'POST') {
+    if (bilanEnCours) return send(res, 409, { error: 'Le ménage est déjà en cours.' });
+    bilan(true);
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/proposition' && req.method === 'POST') {
+    const body = await readBody(req);
+    const e = lireEtat();
+    if (!e.proposition) return send(res, 404, { error: 'Pas de proposition.' });
+    if (body.reponse === 'oui') {
+      if (!projectDir(PROJET_MOI)) return send(res, 409, { error: 'Le projet « ' + PROJET_MOI + ' » n\'existe pas encore.' });
+      e.proposition.statut = 'acceptée'; ecrireEtat(e);
+      return send(res, 200, { ok: true, projet: PROJET_MOI, texte: e.proposition.texte });
+    }
+    if (body.reponse === 'non') {
+      try { ajouterAuCarnet(F_LECONS, 'Il a refusé cette idée, ne la repropose pas : ' + e.proposition.texte.replace(/\s+/g, ' ').slice(0, 300)); } catch {}
+      e.proposition = null; ecrireEtat(e);
+      return send(res, 200, { ok: true });
+    }
+    return send(res, 400, { error: 'Réponse invalide.' });
   }
   if (p === '/api/projects' && req.method === 'GET') {
     const list = [];

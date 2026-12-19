@@ -227,9 +227,77 @@ function menuGeneral() {
   feuille([
     { nom: (pref.get('lectureAuto', false) ? '✓ ' : '') + 'Lire les réponses à voix haute automatiquement', faire: basculerLecture },
     { nom: 'Ouvrir la page des aperçus', faire: () => window.open(infos.apercu || '/', '_blank') },
+    { nom: '🧠 Ce que Claude a appris', faire: () => { location.hash = '#/memoire'; } },
     { nom: 'Fournisseurs d\'IA', faire: voirFournisseurs },
     { nom: 'Se déconnecter', danger: true, faire: async () => { await api('/api/logout', {}); afficherConnexion(); } },
   ]);
+}
+
+// ---------- ce que Claude a appris ----------
+function dateCourte(t) { return t ? new Date(t).toLocaleDateString('fr-BE', { day: 'numeric', month: 'long' }) : 'jamais'; }
+async function repondreProposition(reponse) {
+  try {
+    const d = await api('/api/proposition', { reponse });
+    if (reponse === 'oui') {
+      pref.set('brouillon', { projet: d.projet, texte: 'Fais l\'amélioration que tu m\'as proposée :\n' + d.texte });
+      location.hash = '#/p/' + enc(d.projet) + '/c/nouvelle';
+    } else { toast('Noté : il ne la reproposera pas'); if (location.hash === '#/memoire') route(); }
+  } catch (x) { if (x.message !== 'connexion') toast(x.message); }
+}
+function montrerProposition(prop) {
+  feuille([
+    { nom: 'Oui, fais-le', fort: true, faire: () => repondreProposition('oui') },
+    { nom: 'Non merci', faire: () => repondreProposition('non') },
+  ], '💡 Claude VPS te propose une amélioration :\n\n' + prop.texte + '\n\n(Tu peux aussi répondre plus tard dans « ⋯ > Ce que Claude a appris ».)');
+}
+async function vueMemoire() {
+  entete('Ce que Claude a appris', '#/', menuGeneral);
+  vue.className = '';
+  vue.replaceChildren(h('div', { class: 'vide' }, 'Chargement…'));
+  const d = await api('/api/memoire');
+  const effacer = (type, cle, etiquette) => h('button', { class: 'plus-projet', 'aria-label': 'Effacer', onclick: () => feuille([
+    { nom: 'Oui, effacer', danger: true, faire: async () => {
+      try { await api('/api/memoire/supprimer', type === 'competence' ? { type, nom: cle } : { type, texte: cle }); toast('Effacé'); route(); } catch (x) { toast(x.message); }
+    } }], 'Effacer ' + etiquette + ' ?\n\n« ' + cle + ' »') }, '✕');
+  const ligne = (texte, bouton) => h('div', { class: 'ligne-projet' }, h('div', { class: 'element petit texte-long' }, texte), bouton);
+  const ajout = (type, ph) => {
+    const champ = h('input', { placeholder: ph, maxlength: 400 });
+    return h('form', { class: 'ajout-memoire', onsubmit: async e => {
+      e.preventDefault(); if (!champ.value.trim()) return;
+      try { await api('/api/memoire/ajouter', { type, texte: champ.value }); toast('Retenu ✓'); route(); } catch (x) { toast(x.message); }
+    } }, champ, h('button', { class: 'bouton', type: 'submit' }, 'Ajouter'));
+  };
+  const ext = d.extensions || {};
+  const items = [
+    h('div', { class: 'carte-info' }, h('p', {}, 'Claude relit tout ceci au début de chaque discussion. Il l\'écrit lui-même quand il se trompe, quand tu le corriges (ou 👎 sous une réponse) et quand tu lui dis « retiens… ». Tu peux effacer ce qui est faux.')),
+  ];
+  if (d.proposition && d.proposition.statut === 'nouvelle') items.push(h('div', { class: 'carte-info' },
+    h('h3', {}, '💡 Son idée d\'amélioration'), h('p', { class: 'texte-long' }, d.proposition.texte),
+    h('div', { class: 'actions-fichier' },
+      h('button', { class: 'bouton', onclick: () => repondreProposition('oui') }, 'Oui, fais-le'),
+      h('button', { class: 'bouton second', onclick: () => repondreProposition('non') }, 'Non merci'))));
+  items.push(h('h3', { class: 'sous-titre' }, `⭐ Tes préférences (${d.preferences.length})`),
+    ...d.preferences.map(l => ligne(l, effacer('preference', l, 'cette préférence'))),
+    ajout('preference', 'Ex. : réponds-moi toujours en 3 phrases maximum'));
+  items.push(h('h3', { class: 'sous-titre' }, `📒 Ses leçons (${d.lecons.length})`),
+    ...(d.lecons.length ? [...d.lecons].reverse().map(l => ligne(l, effacer('lecon', l, 'cette leçon'))) : [h('div', { class: 'vide' }, 'Pas encore de leçon : il en écrira au fil des discussions.')]));
+  items.push(h('h3', { class: 'sous-titre' }, `🧩 Ses compétences (${d.competences.length})`),
+    ...(d.competences.length ? d.competences.map(c => ligne(h('span', {}, h('strong', {}, c.nom), c.description ? ' : ' + c.description : ''), effacer('competence', c.nom, 'cette compétence')))
+      : [h('div', { class: 'vide' }, 'Aucune pour l\'instant. Envoie-lui un PDF avec « Apprends ça », ou demande-lui de garder la recette d\'une tâche réussie.')]));
+  const listeExt = [...(ext.mcp || []).map(n => '🔌 ' + n + ' (extension MCP)'), ...(ext.python || []).map(n => '🐍 ' + n), ...(ext.node || []).map(n => '📦 ' + n)];
+  items.push(h('h3', { class: 'sous-titre' }, `🧰 Outils qu'il a installés (${listeExt.length}, ${d.taille})`),
+    ...(listeExt.length ? listeExt.map(t => h('div', { class: 'element petit' }, t)) : [h('div', { class: 'vide' }, 'Aucun. Il te demandera ton accord avant d\'installer quelque chose.')]),
+    listeExt.length ? h('div', { class: 'info' }, 'Pour en retirer un, demande-le-lui dans une discussion.') : null);
+  const menage = h('button', { class: 'bouton second', disabled: d.bilanEnCours }, d.bilanEnCours ? 'Ménage en cours…' : '🧹 Faire le ménage maintenant');
+  menage.onclick = async () => {
+    menage.disabled = true; menage.textContent = 'Ménage en cours… (quelques minutes)';
+    try { await api('/api/memoire/bilan', {}); toast('C\'est lancé. Reviens ici dans quelques minutes.'); } catch (x) { toast(x.message); }
+  };
+  items.push(h('h3', { class: 'sous-titre' }, '🧹 Ménage de la semaine'),
+    h('div', { class: 'carte-info' }, h('p', {}, 'Chaque semaine, il regroupe ses leçons pour garder un carnet court, et il peut te proposer une amélioration (il ne la fait que si tu dis oui).'),
+      h('div', { class: 'info' }, 'Dernier ménage : ' + dateCourte(d.dernierBilan) + (d.dernierBilanResultat ? ' · ' + d.dernierBilanResultat : ''))),
+    menage);
+  vue.replaceChildren(h('div', { class: 'liste' }, items));
 }
 
 // ---------- projets ----------
@@ -278,8 +346,9 @@ function supprimerProjet(projet) {
 }
 function menuProjet(projet) {
   return () => feuille([
-    { nom: 'Supprimer ce projet', danger: true, faire: () => supprimerProjet(projet) },
+    { nom: '🧠 Ce que Claude a appris', faire: () => { location.hash = '#/memoire'; } },
     { nom: 'Fournisseurs d\'IA', faire: voirFournisseurs },
+    { nom: 'Supprimer ce projet', danger: true, faire: () => supprimerProjet(projet) },
     { nom: (pref.get('lectureAuto', false) ? '✓ ' : '') + 'Lire les réponses à voix haute automatiquement', faire: basculerLecture },
     { nom: 'Ouvrir la page des aperçus', faire: () => window.open(infos.apercu || '/', '_blank') },
   ]);
@@ -464,10 +533,27 @@ async function vueChat(projet, id) {
         parlerBtn.onclick = () => parler(tout, parlerBtn);
         const copier = h('button', { class: 'pied-btn', 'aria-label': 'Copier' }, '⧉');
         copier.onclick = () => navigator.clipboard.writeText(tout.trim()).then(() => toast('Réponse copiée'));
-        pied.replaceChildren(parlerBtn, copier);
+        const pasBien = h('button', { class: 'pied-btn', 'aria-label': 'Réponse pas bien' }, '👎');
+        pasBien.onclick = () => avisNegatif(tout);
+        pied.replaceChildren(parlerBtn, copier, pasBien);
         return parlerBtn;
       },
     };
+  }
+  // 👎 : il dit ce qui n'allait pas, Claude corrige et en tire une leçon pour la prochaine fois.
+  function avisNegatif(reponse) {
+    if (enCours) return toast('Attends la fin de sa réponse.');
+    const raison = h('textarea', { class: 'champ', rows: 3, placeholder: 'Qu\'est-ce qui n\'allait pas ? (facultatif)' });
+    const f = h('div', { class: 'feuille', onclick: e => { if (e.target === f) f.remove(); } },
+      h('div', { class: 'boite' }, h('div', { class: 'feuille-titre' }, '👎 Réponse pas bien'),
+        h('div', { class: 'feuille-texte' }, 'Claude va corriger et retenir la leçon pour ne pas refaire la même erreur.'), raison,
+        h('button', { class: 'fort', onclick: () => {
+          const debut = reponse.trim().replace(/\s+/g, ' ').slice(0, 80);
+          zone.value = '👎 Ta réponse ne me convient pas' + (debut ? ' (celle qui commence par « ' + debut + '… »)' : '') + '.' + (raison.value.trim() ? ' ' + raison.value.trim() : '') + ' Corrige-toi et retiens la leçon.';
+          f.remove(); envoyer();
+        } }, 'Envoyer'),
+        h('button', { onclick: () => f.remove() }, 'Annuler')));
+    document.body.append(f); raison.focus();
   }
   function afficher(c) {
     fil.replaceChildren();
@@ -508,6 +594,9 @@ async function vueChat(projet, id) {
   }
   function menuChat() {
     feuille([
+      { nom: '📚 Lui apprendre quelque chose avec un document', faire: () => {
+        zone.value = 'Apprends cette compétence à partir de ce document, et retiens-la pour la suite : '; ajuste(); fichier.click();
+      } },
       { nom: 'Nouvelle discussion', faire: () => { location.hash = '#/p/' + enc(projet) + '/c/nouvelle'; } },
       { nom: 'Voir les fichiers du projet', faire: () => { location.hash = '#/p/' + enc(projet) + '/f/'; } },
       { nom: 'Mettre en ligne', faire: () => { location.hash = '#/p/' + enc(projet) + '/g'; } },
@@ -545,6 +634,8 @@ async function vueChat(projet, id) {
     entete('Nouvelle discussion', '#/p/' + enc(projet), menuChat); etat(false);
     fil.append(h('div', { class: 'vide' }, h('div', { class: 'accueil-titre' }, 'Projet « ' + projet + ' »'),
       'Demande à Claude ce que tu veux. Il peut modifier les fichiers du projet, regarder tes photos (📎), te donner des liens pour tester, et tu peux lui parler (🎤).'));
+    const brouillon = pref.get('brouillon', null);
+    if (brouillon && brouillon.projet === projet) { zone.value = brouillon.texte; pref.set('brouillon', null); ajuste(); }
     zone.focus();
   }
 }
@@ -554,6 +645,7 @@ async function route() {
   if (quitter) { quitter(); quitter = null; }
   const parts = location.hash.replace(/^#\/?/, '').split('/');
   try {
+    if (parts[0] === 'memoire') return await vueMemoire();
     if (parts[0] === 'p' && parts[1]) {
       const projet = decodeURIComponent(parts[1]);
       if (parts[2] === 'c' && parts[3]) return await vueChat(projet, parts[3]);
@@ -573,6 +665,10 @@ async function demarrer() {
   if (infos.maj && infos.maj.quand > pref.get('majVue', 0) && Date.now() - infos.maj.quand < 86400000) {
     pref.set('majVue', infos.maj.quand);
     setTimeout(() => feuille([], (infos.maj.ok ? '✅ ' : '⚠️ ') + infos.maj.message), 300);
+  }
+  if (infos.proposition && infos.proposition.quand > pref.get('propositionVue', 0)) {
+    pref.set('propositionVue', infos.proposition.quand);
+    setTimeout(() => montrerProposition(infos.proposition), 600);
   }
   const r = new URLSearchParams(location.search).get('retour');
   if (r) { history.replaceState(null, '', '/' + location.hash); location.href = '/api/passe?r=' + enc(r); return; }
