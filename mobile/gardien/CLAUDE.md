@@ -30,3 +30,8 @@ Pour revenir à la version d'avant : `revenir-version-precedente`.
 
 Tu ne peux pas modifier d'ici : le gardien, le Dockerfile, Free Claude Code. Pour ça, dis-lui que c'est une modification
 du serveur à faire depuis son PC.
+
+## Ta mémoire (hors de ce dossier)
+Ton carnet (`~/memoire/lecons.md`, `~/memoire/preferences.md`), tes compétences (`~/.claude/skills/`) et tes outils (`~/outils/`)
+sont gardés à part, dans ton dossier permanent : ils ne font pas partie du code et survivent aux mises à jour.
+Ne les copie pas ici. Commandes : `retenir`, `nouvelle-competence`, `apprendre`, `mes-outils`.

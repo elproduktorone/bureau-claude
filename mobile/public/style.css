@@ -160,3 +160,9 @@ img.dans-texte { max-width: 100%; border-radius: 12px; border: 1px solid var(--b
 a.lien-cle { display: inline-block; padding: 6px 12px; margin: 2px 0; border-radius: 10px; background: var(--carte2); text-decoration: none; }
 .feuille .case input { width: auto; flex: 0 0 auto; margin: 0; padding: 0; }
 .feuille .case { justify-content: flex-start; }
+/* Ce que Claude a appris */
+.texte-long { white-space: normal !important; overflow: visible !important; text-overflow: clip !important; line-height: 1.45; }
+.element.texte-long { display: block; }
+.ajout-memoire { display: flex; gap: 8px; }
+.ajout-memoire input { flex: 1; min-width: 0; }
+.ajout-memoire .bouton { width: auto; padding-left: 16px; padding-right: 16px; }

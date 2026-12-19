@@ -1,0 +1,23 @@
+#!/bin/sh
+# retenir "leçon"  |  retenir --preference "préférence"
+# Écrit dans le carnet de Claude VPS, relu au début de chaque discussion.
+D="${HOME:-/data/claude}/memoire"
+F="$D/lecons.md"; T="Leçon"
+TITRE="# Leçons de Claude VPS"
+if [ "$1" = "--preference" ] || [ "$1" = "-p" ]; then F="$D/preferences.md"; T="Préférence"; TITRE="# Préférences d'elproduktor"; shift; fi
+TXT=$(printf '%s ' "$@" | tr '\n\r\t' '   ' | sed 's/  */ /g; s/^ //; s/ $//')
+if [ -z "$TXT" ]; then
+  echo 'Usage : retenir "ta leçon en une phrase"   ou   retenir --preference "sa préférence"'; exit 1
+fi
+if printf '%s' "$TXT" | grep -Eq 'sk-[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_|AIza[0-9A-Za-z_-]{20,}|nvapi-|eyJ[A-Za-z0-9_-]{20,}\.|[A-Za-z0-9_-]{40,}'; then
+  echo "Refusé : ça ressemble à une clé ou à un mot de passe. Ne retiens jamais de secret."; exit 1
+fi
+if [ "${#TXT}" -gt 400 ]; then echo "Trop long : une leçon tient en une ou deux phrases (400 caractères au plus)."; exit 1; fi
+mkdir -p "$D"
+[ -f "$F" ] || printf '%s\n\nUne ligne par élément, qui commence par « - ». Relu au début de chaque discussion.\n\n' "$TITRE" > "$F"
+if grep -Fqi -- "$TXT" "$F"; then echo "C'est déjà dans le carnet."; exit 0; fi
+printf -- '- [%s] %s\n' "$(date +%d/%m/%Y)" "$TXT" >> "$F"
+N=$(awk '/^- /{n++} END{print n+0}' "$F")
+echo "$T retenue (n°$N). Tu la reliras au début de chaque discussion."
+if [ "$N" -gt 60 ]; then echo "Le carnet devient long : regroupe les leçons qui se ressemblent dans $F."; fi
+exit 0

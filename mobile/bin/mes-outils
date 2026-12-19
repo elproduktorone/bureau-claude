@@ -1,0 +1,37 @@
+#!/bin/sh
+# Ce que Claude VPS a appris et installé (tout est gardé dans /data/claude, même après une mise à jour).
+H="${HOME:-/data/claude}"
+compte() { awk '/^- /{n++} END{print n+0}' "$1" 2>/dev/null || echo 0; }
+echo "== Carnet =="
+echo "$(compte "$H/memoire/lecons.md") leçon(s) dans ~/memoire/lecons.md, $(compte "$H/memoire/preferences.md") préférence(s) dans ~/memoire/preferences.md"
+echo
+echo "== Compétences (~/.claude/skills) =="
+n=0
+for d in "$H"/.claude/skills/*/; do
+  [ -f "$d/SKILL.md" ] || continue; n=$((n+1))
+  echo "- $(basename "$d") : $(sed -n 's/^description: *//p' "$d/SKILL.md" | head -1 | tr -d '"')"
+done
+[ $n -eq 0 ] && echo "(aucune pour l'instant)"
+echo
+echo "== Extensions MCP (~/.claude.json) =="
+python3 -I -c '
+import json, os
+try: s = json.load(open(os.path.expanduser("~/.claude.json"))).get("mcpServers") or {}
+except Exception: s = {}
+for k, v in s.items(): print("- " + k + " : " + " ".join([str(v.get("command", v.get("url", "")))] + [str(a) for a in v.get("args", [])])[:150])
+if not s: print("(aucune)")'
+echo
+echo "== Programmes Python (~/outils/venv) =="
+if [ -x "$H/outils/venv/bin/pip" ]; then
+  L=$("$H/outils/venv/bin/pip" list --not-required --format=freeze 2>/dev/null | grep -Ev '^(pip|setuptools|wheel)==')
+  [ -n "$L" ] && echo "$L" || echo "(aucun)"
+else echo "(environnement pas encore créé)"; fi
+echo
+echo "== Programmes Node (~/outils) =="
+L=$(ls "$H/outils/lib/node_modules" 2>/dev/null)
+[ -n "$L" ] && echo "$L" || echo "(aucun)"
+echo
+echo "== Place =="
+du -sh "$H/outils" "$H/.claude/skills" "$H/memoire" 2>/dev/null
+df -h /data 2>/dev/null | awk 'NR==2{print "Libre sur le disque : " $4}'
+free -m 2>/dev/null | awk '/^Mem:/{print "Mémoire libre (RAM) : " $7 " Mo"}'
